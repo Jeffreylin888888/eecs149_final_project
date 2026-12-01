@@ -1,0 +1,82 @@
+{
+  "status": "sat",
+  "horizon": 2,
+  "mode": "finite",
+  "loop_start": null,
+  "states": {
+    "r1": [
+      [
+        1.0,
+        1.0
+      ],
+      [
+        2.0,
+        1.0
+      ]
+    ]
+  },
+  "controls": {
+    "r1": [
+      [
+        1.0,
+        -0.0
+      ]
+    ]
+  },
+  "control_dimensions": {
+    "r1": 2
+  },
+  "regions": {
+    "r1": [
+      "start",
+      "goal"
+    ]
+  },
+  "stats": {
+    "backend": "smc",
+    "strategy": "deletion",
+    "iterations": 1,
+    "lp_calls": 2,
+    "conflicts": 0,
+    "conflict_sizes": [],
+    "build_seconds": 0.0029757500014966354,
+    "elapsed": 0.005620459000056144,
+    "message": "",
+    "continuous_variables": 8,
+    "guarded_groups": 4,
+    "control_effort_l1": 1.0,
+    "attempts": [
+      {
+        "horizon": 2,
+        "status": "sat",
+        "backend": "smc",
+        "strategy": "deletion",
+        "iterations": 1,
+        "lp_calls": 2,
+        "conflicts": 0,
+        "conflict_sizes": [],
+        "build_seconds": 0.0029757500014966354,
+        "elapsed": 0.005620459000056144,
+        "message": "",
+        "continuous_variables": 8,
+        "guarded_groups": 4,
+        "control_effort_l1": 1.0
+      }
+    ],
+    "search_elapsed": 0.005828290999488672,
+    "searched_horizons": [
+      2,
+      2
+    ]
+  },
+  "validation": {
+    "valid": true,
+    "errors": [],
+    "tolerance": 1e-06,
+    "max_dynamics_residual": 0.0,
+    "max_loop_residual": 0.0,
+    "min_sampled_separation": null,
+    "ltl_satisfied": true,
+    "safety_scope": "sampled discrete-time states; no inter-sample guarantee"
+  }
+}

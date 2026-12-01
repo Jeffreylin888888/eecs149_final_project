@@ -119,8 +119,8 @@
       3,
       3
     ],
-    "build_seconds": 0.005058749986346811,
-    "elapsed": 0.069569582992699,
+    "build_seconds": 0.009237000000211992,
+    "elapsed": 0.10499833300127648,
     "message": "",
     "continuous_variables": 60,
     "guarded_groups": 56,
