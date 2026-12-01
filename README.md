@@ -34,6 +34,27 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). The package includes
 
 This product includes software developed by Cyber-Physical & Systems Lab at UCLA. See the [planner third-party notices](planning/satex-modern/THIRD_PARTY_NOTICES.md).
 
+## HITL LTL Reach / Reach-Avoid Visualizer
+
+Hardware-in-the-loop (HITL) 2D top-view simulator (`hitl_sim.py`) connecting the SatEX LTL planner to the TI-RSLK MAX over 10 Hz UART:
+
+- **Files:** `hitl_sim.py`, `reach_task.json` (`F (r1 in goal)`), `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`), and `rslk_top_view.png`.
+- **1. Flash the MSP432 firmware** (from `/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00`):
+  ```sh
+  /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \
+    -c Lab16_Tach_UART/targetConfigs/MSP432P401R.ccxml \
+    -f Lab16_Tach_UART/Debug/Lab16_Tach_UART.out -r
+  ```
+- **2. Start the visualizer & UART controller:**
+  ```sh
+  # Live robot over USB (auto-detects /dev/cu.usbmodem*, or pass -p /dev/cu.usbmodemM43210051)
+  python3 hitl_sim.py
+
+  # Offline demo mode (no hardware required)
+  python3 hitl_sim.py --demo
+  ```
+- **3. Run a task:** Open `http://127.0.0.1:8765`, choose **Simple Reach** or **Reach-Avoid** in the dropdown, and click **Run LTL Task**. SatEX synthesizes waypoints from the robot's current `(X, Y)` and streams `F/B/L/R/S` over UART until the robot enters the green goal area.
+
 ## Keyboard teleoperation
 
 Double-click **`Start-Teleop.command`**, or run `.venv/bin/python tools/robot_teleop.py`.
