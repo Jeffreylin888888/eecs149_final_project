@@ -34,12 +34,12 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). The package includes
 
 This product includes software developed by Cyber-Physical & Systems Lab at UCLA. See the [planner third-party notices](planning/satex-modern/THIRD_PARTY_NOTICES.md).
 
-## HITL LTL Reach / Reach-Avoid Visualizer
+## HITL LTL Reach / Reach-Avoid / Cover Pick-and-Place Visualizer
 
-Hardware-in-the-loop (HITL) 2D top-view simulator (`hitl_sim.py`) connecting the SatEX LTL planner to the TI-RSLK MAX over 10 Hz UART:
+Hardware-in-the-loop (HITL) 2D top-view simulator (`hitl_sim.py`) connecting the SatEX LTL planner to the TI-RSLK MAX over 10 Hz UART, supporting both wheel drive (`F/B/L/R/S/Z`) and robot-arm pick/place (`P/D/C/Q/M/H`) via unified `Lab16_Tach_UART` firmware:
 
-- **Files:** `hitl_sim.py`, `reach_task.json` (`F (r1 in goal)`), `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`), and `rslk_top_view.png`.
-- **1. Flash the MSP432 firmware** (from `/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00`):
+- **Files:** `hitl_sim.py`, `cover_pick_place_task.json` (`F(place1 & F(home & F(place2 & F(home & F(place3 & F(home))))))`), `reach_task.json` (`F (r1 in goal)`), `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`), and `rslk_top_view.png`.
+- **1. Flash the unified MSP432 firmware** (from `/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00`):
   ```sh
   /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \
     -c Lab16_Tach_UART/targetConfigs/MSP432P401R.ccxml \
@@ -53,7 +53,7 @@ Hardware-in-the-loop (HITL) 2D top-view simulator (`hitl_sim.py`) connecting the
   # Offline demo mode (no hardware required)
   python3 hitl_sim.py --demo
   ```
-- **3. Run a task:** Open `http://127.0.0.1:8765`, choose **Simple Reach** or **Reach-Avoid** in the dropdown, and click **Run LTL Task**. SatEX synthesizes waypoints from the robot's current `(X, Y)` and streams `F/B/L/R/S` over UART until the robot enters the green goal area.
+- **3. Run a task:** Open `http://127.0.0.1:8765`, choose **Cover Pick & Place (3 Places)**, **Simple Reach**, or **Reach-Avoid** in the dropdown, and click **Run LTL Task**. SatEX synthesizes waypoints from the robot's current `(X, Y)` and streams `F/B/L/R/S` over UART; at each pickup zone and Home Base, the controller pauses and sends `P` (Pickup) or `D` (Drop), displaying Pickup Mode / Carrying / Drop Mode via status banners, pulsing canvas rings, and object checklists without rendering the arm itself.
 
 ## Keyboard teleoperation
 

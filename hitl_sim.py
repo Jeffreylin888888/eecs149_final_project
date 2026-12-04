@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Hardware-in-the-Loop (HITL) 2D Top-View Simulator & LTL Reach Controller.
+"""Hardware-in-the-Loop (HITL) 2D Top-View Simulator & LTL Mission Controller.
 
-Loads a Reach task JSON (default: reach_task.json), renders the start/goal
-regions, planned waypoints, and LTL specification in a 2D top-view browser UI,
-sends F/B/L/R/S/Z control commands over UART, and reads 10 Hz (X, Y, Theta)
-odometry back from Lab16_Tach_UART.
+Loads a SatEX task JSON (default: cover_pick_place_task.json), renders the
+workspace regions, planned waypoints, LTL specification, and live pickup/drop
+operating modes in a 2D top-view browser UI, sends F/B/L/R/S/Z drive commands
+and P/D/C/Q/M/H robot-arm commands over UART, and reads 10 Hz (X, Y, Theta)
+odometry + arm status lines back from Lab16_Tach_UART.
 
 Usage:
   python3 hitl_sim.py                          # auto-detect /dev/cu.usbmodem*
   python3 hitl_sim.py -p /dev/cu.usbmodemM43210051
+  python3 hitl_sim.py -t reach_task.json       # run a specific task file
   python3 hitl_sim.py --demo                   # offline HITL simulation
 """
 
@@ -33,8 +35,10 @@ import webbrowser
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SPRITE = os.path.join(SCRIPT_DIR, "rslk_top_view.png")
 FALLBACK_SPRITE = os.path.join(os.path.dirname(SCRIPT_DIR), "datasheets", "Romi ChassisTopView.png")
-DEFAULT_TASK = os.path.join(SCRIPT_DIR, "reach_task.json")
+COVER_PICK_PLACE_TASK = os.path.join(SCRIPT_DIR, "cover_pick_place_task.json")
+REACH_TASK = os.path.join(SCRIPT_DIR, "reach_task.json")
 REACH_AVOID_TASK = os.path.join(SCRIPT_DIR, "reach_avoid_task.json")
+DEFAULT_TASK = COVER_PICK_PLACE_TASK
 DEFAULT_SATEX_BIN = os.path.join(SCRIPT_DIR, "planning", "satex-modern", ".venv", "bin", "satex")
 
 ODOM_RE = re.compile(
@@ -49,7 +53,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>TI-RSLK MAX — HITL LTL Reach Visualizer</title>
+<title>TI-RSLK MAX — HITL LTL Cover Pick &amp; Place Simulator</title>
 <style>
   :root {
     --bg: #0f172a;
@@ -60,6 +64,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     --accent: #38bdf8;
     --good: #22c55e;
     --warn: #f59e0b;
+    --purple: #a855f7;
     --danger: #ef4444;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -82,13 +87,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
     height: 100%;
   }
   #sidebar {
-    width: 320px;
+    width: 340px;
     background: var(--panel);
     border-left: 1px solid var(--border);
-    padding: 16px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     overflow-y: auto;
   }
   h1 { font-size: 16px; font-weight: 700; }
@@ -110,31 +115,103 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: #0f172a;
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 11px;
+    padding: 10px;
   }
   .card-title {
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.7px;
     color: var(--muted);
-    margin-bottom: 8px;
+    margin-bottom: 7px;
   }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
   .metric-label { font-size: 11px; color: var(--muted); }
   .metric-val {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
     color: var(--accent);
-    margin-top: 2px;
+    margin-top: 1px;
   }
+  .mode-banner {
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-align: center;
+    border: 1px solid var(--border);
+    background: #1e293b;
+    color: var(--accent);
+    margin-bottom: 8px;
+    transition: all 0.2s ease;
+  }
+  .mode-banner.mode-IDLE { background: #1e293b; border-color: #38bdf8; color: #38bdf8; }
+  .mode-banner.mode-PICKING {
+    background: rgba(245, 158, 11, 0.2);
+    border-color: #f59e0b;
+    color: #fbbf24;
+    animation: pulse-mode 1s infinite;
+  }
+  .mode-banner.mode-HOLDING {
+    background: rgba(168, 85, 247, 0.2);
+    border-color: #a855f7;
+    color: #d8b4fe;
+  }
+  .mode-banner.mode-DROPPING {
+    background: rgba(34, 197, 94, 0.2);
+    border-color: #22c55e;
+    color: #4ade80;
+    animation: pulse-mode 1s infinite;
+  }
+  .mode-banner.mode-FAULT {
+    background: rgba(239, 68, 68, 0.22);
+    border-color: #ef4444;
+    color: #fca5a5;
+  }
+  @keyframes pulse-mode {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.15); }
+    50% { box-shadow: 0 0 12px 2px rgba(255, 255, 255, 0.18); }
+  }
+  .checklist {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+  .chk-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: #1e293b;
+    border: 1px solid #334155;
+  }
+  .chk-badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+  }
+  .chk-waiting { background: #334155; color: #cbd5e1; }
+  .chk-picked { background: rgba(168, 85, 247, 0.25); color: #d8b4fe; border: 1px solid #a855f7; }
+  .chk-delivered { background: rgba(34, 197, 94, 0.25); color: #86efac; border: 1px solid #22c55e; }
   .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .arm-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
   button {
     background: #1e293b;
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 7px 11px;
+    padding: 6px 10px;
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
@@ -145,6 +222,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   button.primary:hover { background: #0369a1; }
   button.danger { background: #7f1d1d; border-color: #ef4444; }
   button.danger:hover { background: #991b1b; }
+  button.warn { background: #78350f; border-color: #f59e0b; color: #fde68a; }
+  button.warn:hover { background: #92400e; }
+  button.good { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
+  button.good:hover { background: #166534; }
   .dpad {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -179,12 +260,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <aside id="sidebar">
     <div>
       <h1>TI-RSLK MAX HITL Sim</h1>
-      <div class="sub">LTL Reach Task &amp; 10 Hz UART Control</div>
+      <div class="sub">LTL Cover Pick-and-Place &amp; Drive/Arm UART</div>
     </div>
 
     <div class="badge">
       <span class="dot" id="status-dot"></span>
       <span id="status-text">Connecting...</span>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Operating Mode &amp; Arm State</div>
+      <div class="mode-banner mode-IDLE" id="mode-banner">IDLE / DRIVE MODE</div>
+      <div class="checklist" id="mission-checklist" style="display:none"></div>
+      <div class="arm-grid">
+        <button class="warn" id="btn-pick">Pick (P)</button>
+        <button class="good" id="btn-drop">Drop (D)</button>
+        <button id="btn-cycle">Cycle (C)</button>
+        <button id="btn-query">Query (Q)</button>
+        <button id="btn-home-arm">Home (H)</button>
+        <button id="btn-recover">Recover (M)</button>
+      </div>
     </div>
 
     <div class="card">
@@ -208,7 +303,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div>
           <div class="metric-label">Left / Right Steps</div>
-          <div class="metric-val" id="val-steps" style="font-size:15px">0 / 0</div>
+          <div class="metric-val" id="val-steps" style="font-size:14px">0 / 0</div>
         </div>
         <div>
           <div class="metric-label">Last UART Tx</div>
@@ -218,8 +313,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <div class="card-title">LTL Task &amp; UART Control</div>
+      <div class="card-title">LTL Task &amp; Drive Control</div>
       <select id="sel-task" style="width:100%;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:#1e293b;color:#f1f5f9;border:1px solid #334155;font-size:12px;">
+        <option value="cover-pick-place">Cover Pick &amp; Place (3 Places)</option>
         <option value="reach">Simple Reach — F (r1 in goal)</option>
         <option value="reach-avoid">Reach-Avoid — F (goal) &amp; G !(obstacle)</option>
       </select>
@@ -274,9 +370,9 @@ const state = {
   left: 0,
   right: 0,
   trail: [{ x: 0.0, y: 0.0 }],
-  pxPerCm: 6.5,
-  camX: 18.0,
-  camY: 20.0,
+  pxPerCm: 5.5,
+  camX: 0.0,
+  camY: 28.0,
   timestamps: [],
   msgCount: 0,
   hz: 0.0,
@@ -284,18 +380,90 @@ const state = {
   taskStatus: "READY",
   goalReached: false,
   lastTx: "—",
+  arm: {
+    mode: "IDLE",
+    carrying: false,
+    carried_from: null,
+    items: {},
+    delivered_count: 0,
+    total_items: 0,
+    mission_complete: false,
+  },
 };
 
-// Load Reach task JSON
-fetch("/task")
+function fitCameraToTask(t) {
+  if (!t || !t.regions) return;
+  const focus = t.regions.filter((r) => r.role !== "arena");
+  const list = focus.length > 0 ? focus : t.regions;
+  let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+  for (const r of list) {
+    xMin = Math.min(xMin, r.bounds.x_min);
+    xMax = Math.max(xMax, r.bounds.x_max);
+    yMin = Math.min(yMin, r.bounds.y_min);
+    yMax = Math.max(yMax, r.bounds.y_max);
+  }
+  xMin = Math.min(xMin, 0); xMax = Math.max(xMax, 0);
+  yMin = Math.min(yMin, 0); yMax = Math.max(yMax, 0);
+  state.camX = (xMin + xMax) / 2;
+  state.camY = (yMin + yMax) / 2;
+  const spanX = Math.max(40, xMax - xMin + 30);
+  const spanY = Math.max(40, yMax - yMin + 35);
+  const w = canvas.clientWidth || 800;
+  const h = canvas.clientHeight || 600;
+  state.pxPerCm = Math.max(2.5, Math.min(9.0, Math.min(w / spanX, h / spanY) * 0.85));
+}
+
+function updateArmUI() {
+  const banner = document.getElementById("mode-banner");
+  const arm = state.arm || { mode: "IDLE", items: {} };
+  const mode = arm.mode || "IDLE";
+  banner.className = `mode-banner mode-${mode}`;
+  if (mode === "PICKING") {
+    banner.textContent = "PICKUP MODE (UART: P)";
+  } else if (mode === "DROPPING") {
+    banner.textContent = "DROP MODE (UART: D)";
+  } else if (mode === "HOLDING") {
+    const src = arm.carried_from ? ` (${arm.carried_from.toUpperCase()})` : "";
+    banner.textContent = `CARRYING OBJECT${src}`;
+  } else if (mode === "FAULT") {
+    banner.textContent = "ARM FAULT (PRESS M TO RECOVER)";
+  } else if (arm.mission_complete) {
+    banner.textContent = `MISSION COMPLETE ✓ (${arm.delivered_count}/${arm.total_items})`;
+  } else {
+    banner.textContent = "IDLE / DRIVE MODE";
+  }
+
+  const chkEl = document.getElementById("mission-checklist");
+  const itemKeys = Object.keys(arm.items || {});
+  if (itemKeys.length > 0) {
+    chkEl.style.display = "flex";
+    chkEl.innerHTML = itemKeys
+      .map((k, idx) => {
+        const st = arm.items[k] || "waiting";
+        const cls = st === "delivered" ? "chk-delivered" : (st === "picked" ? "chk-picked" : "chk-waiting");
+        const txt = st === "delivered" ? "DELIVERED ✓" : (st === "picked" ? "CARRYING" : "WAITING");
+        return `<div class="chk-item"><span>#${idx + 1}: ${k.toUpperCase()} → HOME</span><span class="chk-badge ${cls}">${txt}</span></div>`;
+      })
+      .join("");
+  } else {
+    chkEl.style.display = "none";
+    chkEl.innerHTML = "";
+  }
+}
+
+fetch("/state")
   .then((r) => r.json())
-  .then((t) => {
-    state.task = t;
-    // Center camera on task regions
-    const goal = t.regions.find((r) => r.role === "goal");
-    if (goal) {
-      state.camX = (0 + (goal.bounds.x_min + goal.bounds.x_max) / 2) / 2;
-      state.camY = (0 + (goal.bounds.y_min + goal.bounds.y_max) / 2) / 2;
+  .then((data) => {
+    if (data.task) {
+      state.task = data.task;
+      if (data.task.task_id) {
+        document.getElementById("sel-task").value = data.task.task_id;
+      }
+      fitCameraToTask(data.task);
+    }
+    if (data.arm_state) {
+      state.arm = data.arm_state;
+      updateArmUI();
     }
   })
   .catch(() => {});
@@ -323,6 +491,12 @@ document.getElementById("btn-zero").onclick = () => {
   state.taskStatus = "READY";
   sendControl({ cmd: "Z" });
 };
+document.getElementById("btn-pick").onclick = () => sendControl({ cmd: "P" });
+document.getElementById("btn-drop").onclick = () => sendControl({ cmd: "D" });
+document.getElementById("btn-cycle").onclick = () => sendControl({ cmd: "C" });
+document.getElementById("btn-query").onclick = () => sendControl({ cmd: "Q" });
+document.getElementById("btn-home-arm").onclick = () => sendControl({ cmd: "H" });
+document.getElementById("btn-recover").onclick = () => sendControl({ cmd: "M" });
 
 function resize() {
   const wrap = document.getElementById("canvas-wrap");
@@ -354,7 +528,11 @@ document.getElementById("btn-clear").onclick = () => {
   state.trail = [{ x: state.x, y: state.y }];
 };
 document.getElementById("btn-reset-view").onclick = () => {
-  state.camX = 18.0; state.camY = 20.0; state.pxPerCm = 6.5;
+  if (state.task) {
+    fitCameraToTask(state.task);
+  } else {
+    state.camX = 0.0; state.camY = 28.0; state.pxPerCm = 5.5;
+  }
 };
 
 function worldToScreen(wx, wy) {
@@ -370,9 +548,48 @@ function inBounds(x, y, b) {
   return x >= b.x_min && x <= b.x_max && y >= b.y_min && y <= b.y_max;
 }
 
+function drawRoundedPill(cx, cy, text, bgColor, borderColor, textColor) {
+  ctx.save();
+  ctx.font = "bold 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const padX = 8;
+  const tw = ctx.measureText(text).width;
+  const bw = tw + padX * 2;
+  const bh = 20;
+  ctx.fillStyle = bgColor;
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(cx - bw / 2, cy - bh / 2, bw, bh, 999);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = textColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, cx, cy + 0.5);
+  ctx.restore();
+}
+
+function wrapLines(text, maxWidth) {
+  const words = text.split(" ");
+  const lines = [];
+  let current = "";
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width > maxWidth && current) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
 function draw() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
+  const nowMs = performance.now();
   ctx.clearRect(0, 0, w, h);
 
   if (document.getElementById("chk-follow").checked) {
@@ -405,37 +622,110 @@ function draw() {
     if (gy % 20 === 0) ctx.fillText(`${gy}cm`, 8, sy - 4);
   }
 
-  // 2. Task Regions (Start & Final Reach Goal Area) + Obstacles + Planned Waypoints
+  // 2. Task Regions (Goal / Start / Home Base / Pickup Places) + Obstacles + Planned Waypoints
   if (state.task) {
+    const items = (state.arm && state.arm.items) || {};
     for (const reg of state.task.regions || []) {
-      if (reg.role !== "goal" && reg.role !== "start") continue;
+      if (reg.role === "arena") continue;
       const b = reg.bounds;
       const tl = worldToScreen(b.x_min, b.y_max);
       const br = worldToScreen(b.x_max, b.y_min);
       const rw = br.sx - tl.sx;
       const rh = br.sy - tl.sy;
-      const isGoal = reg.role === "goal";
-      const reached = isGoal && (state.goalReached || inBounds(state.x, state.y, b));
-      if (reached) state.goalReached = true;
+      const cx = (tl.sx + br.sx) / 2;
+      const cy = (tl.sy + br.sy) / 2;
 
       ctx.save();
-      if (isGoal) {
+      if (reg.role === "goal") {
+        const reached = state.goalReached || inBounds(state.x, state.y, b);
+        if (reached) state.goalReached = true;
         ctx.fillStyle = reached ? "rgba(34, 197, 94, 0.28)" : "rgba(34, 197, 94, 0.14)";
         ctx.strokeStyle = reached ? "#4ade80" : "#22c55e";
         ctx.lineWidth = reached ? 3 : 2;
+        ctx.fillRect(tl.sx, tl.sy, rw, rh);
+        ctx.strokeRect(tl.sx, tl.sy, rw, rh);
+        ctx.fillStyle = reached ? "#86efac" : "#4ade80";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText(reached ? "GOAL REACHED ✓" : "GOAL AREA", tl.sx + 8, tl.sy + 18);
+      } else if (reg.role === "home") {
+        const dropping = state.arm && state.arm.mode === "DROPPING";
+        ctx.fillStyle = dropping ? "rgba(34, 197, 94, 0.26)" : "rgba(56, 189, 248, 0.13)";
+        ctx.strokeStyle = dropping ? "#4ade80" : "#38bdf8";
+        ctx.lineWidth = dropping ? 3 : 2;
+        ctx.fillRect(tl.sx, tl.sy, rw, rh);
+        ctx.strokeRect(tl.sx, tl.sy, rw, rh);
+        ctx.fillStyle = dropping ? "#86efac" : "#7dd3fc";
+        ctx.font = "bold 11px sans-serif";
+        ctx.fillText("HOME BASE (DROP)", tl.sx + 6, tl.sy + 16);
+
+        // Draw delivered object badges inside Home Base
+        const deliveredKeys = Object.keys(items).filter((k) => items[k] === "delivered");
+        deliveredKeys.forEach((k, idx) => {
+          const bx = tl.sx + 18 + idx * 22;
+          const by = br.sy - 16;
+          ctx.fillStyle = "#22c55e";
+          ctx.beginPath();
+          ctx.arc(bx, by, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#052e16";
+          ctx.font = "bold 10px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(k.replace("place", ""), bx, by + 0.5);
+        });
+      } else if (reg.role === "pickup") {
+        const itemState = items[reg.name] || "waiting";
+        if (itemState === "delivered") {
+          ctx.fillStyle = "rgba(34, 197, 94, 0.10)";
+          ctx.strokeStyle = "#22c55e";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 5]);
+        } else if (itemState === "picked") {
+          ctx.fillStyle = "rgba(168, 85, 247, 0.14)";
+          ctx.strokeStyle = "#a855f7";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+        } else {
+          ctx.fillStyle = "rgba(245, 158, 11, 0.16)";
+          ctx.strokeStyle = "#f59e0b";
+          ctx.lineWidth = 2;
+        }
+        ctx.fillRect(tl.sx, tl.sy, rw, rh);
+        ctx.strokeRect(tl.sx, tl.sy, rw, rh);
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = itemState === "delivered" ? "#86efac" : (itemState === "picked" ? "#d8b4fe" : "#fcd34d");
+        ctx.font = "bold 11px sans-serif";
+        const tag = reg.name.toUpperCase() + (itemState === "delivered" ? " ✓" : "");
+        ctx.fillText(tag, tl.sx + 6, tl.sy + 16);
+
+        // Object token inside pickup zone while waiting
+        if (itemState === "waiting") {
+          const num = reg.name.replace(/[^0-9]/g, "") || "•";
+          ctx.fillStyle = "#f59e0b";
+          ctx.strokeStyle = "#fef3c7";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.roundRect(cx - 12, cy - 8, 24, 20, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#0f172a";
+          ctx.font = "bold 10px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`O${num}`, cx, cy + 2);
+        }
       } else {
         ctx.fillStyle = "rgba(148, 163, 184, 0.08)";
         ctx.strokeStyle = "#64748b";
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 5]);
+        ctx.fillRect(tl.sx, tl.sy, rw, rh);
+        ctx.strokeRect(tl.sx, tl.sy, rw, rh);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText(reg.name.toUpperCase(), tl.sx + 8, tl.sy + 18);
       }
-      ctx.fillRect(tl.sx, tl.sy, rw, rh);
-      ctx.strokeRect(tl.sx, tl.sy, rw, rh);
-
-      ctx.fillStyle = isGoal ? (reached ? "#86efac" : "#4ade80") : "#94a3b8";
-      ctx.font = "bold 12px sans-serif";
-      const label = isGoal ? (reached ? "GOAL REACHED ✓" : "GOAL AREA") : reg.name.toUpperCase();
-      ctx.fillText(label, tl.sx + 8, tl.sy + 18);
       ctx.restore();
     }
 
@@ -464,7 +754,7 @@ function draw() {
       ctx.save();
       ctx.setLineDash([6, 6]);
       ctx.strokeStyle = "#f59e0b";
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       const p0 = worldToScreen(wps[0][0], wps[0][1]);
       ctx.moveTo(p0.sx, p0.sy);
@@ -478,11 +768,11 @@ function draw() {
         const p = worldToScreen(wps[i][0], wps[i][1]);
         ctx.fillStyle = "#f59e0b";
         ctx.beginPath();
-        ctx.arc(p.sx, p.sy, 4, 0, Math.PI * 2);
+        ctx.arc(p.sx, p.sy, 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = "#fcd34d";
-        ctx.font = "11px ui-monospace, monospace";
-        ctx.fillText(`WP${i}`, p.sx + 6, p.sy - 6);
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.fillText(`WP${i}`, p.sx + 5, p.sy - 5);
       }
       ctx.restore();
     }
@@ -502,12 +792,49 @@ function draw() {
     ctx.stroke();
   }
 
-  // 4. Robot top-view sprite + heading arrow
+  // 4. Robot top-view sprite + heading arrow + non-arm Pickup/Drop/Carrying Mode rings
   const pos = worldToScreen(state.x, state.y);
   const rw = ROBOT_WIDTH_CM * state.pxPerCm;
   const rh = ROBOT_HEIGHT_CM * state.pxPerCm;
-  const rotRad = -((state.theta - 90.0) * Math.PI) / 180.0;
+  const baseRadius = Math.max(rw, rh) * 0.54;
+  const armMode = (state.arm && state.arm.mode) || "IDLE";
+  const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.008);
 
+  if (armMode === "PICKING") {
+    ctx.save();
+    ctx.strokeStyle = `rgba(245, 158, 11, ${0.45 + 0.5 * pulse})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(pos.sx, pos.sy, baseRadius + 8 + pulse * 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  } else if (armMode === "DROPPING") {
+    ctx.save();
+    ctx.strokeStyle = `rgba(34, 197, 94, ${0.45 + 0.5 * pulse})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(pos.sx, pos.sy, baseRadius + 8 + pulse * 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  } else if (armMode === "HOLDING") {
+    ctx.save();
+    ctx.strokeStyle = "rgba(168, 85, 247, 0.85)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(pos.sx, pos.sy, baseRadius + 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  } else if (armMode === "FAULT") {
+    ctx.save();
+    ctx.strokeStyle = `rgba(239, 68, 68, ${0.45 + 0.5 * pulse})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(pos.sx, pos.sy, baseRadius + 7, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const rotRad = -((state.theta - 90.0) * Math.PI) / 180.0;
   ctx.save();
   ctx.translate(pos.sx, pos.sy);
   ctx.rotate(rotRad);
@@ -538,15 +865,37 @@ function draw() {
   ctx.lineTo(5, -arrowLen + 3);
   ctx.closePath();
   ctx.fill();
+
+  // Cargo dot indicator on robot nose while holding/dropping
+  if (armMode === "HOLDING" || armMode === "DROPPING") {
+    ctx.fillStyle = "#f59e0b";
+    ctx.strokeStyle = "#fef3c7";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, -rh * 0.42, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
   ctx.restore();
+
+  // Floating pill badge above robot for Pickup / Drop / Carrying / Fault mode
+  if (armMode === "PICKING") {
+    drawRoundedPill(pos.sx, pos.sy - baseRadius - 22, "▼ PICKUP MODE", "rgba(120, 53, 15, 0.92)", "#f59e0b", "#fde68a");
+  } else if (armMode === "DROPPING") {
+    drawRoundedPill(pos.sx, pos.sy - baseRadius - 22, "▲ DROP MODE", "rgba(20, 83, 45, 0.92)", "#22c55e", "#bbf7d0");
+  } else if (armMode === "HOLDING") {
+    drawRoundedPill(pos.sx, pos.sy - baseRadius - 22, "● CARRYING", "rgba(88, 28, 135, 0.9)", "#a855f7", "#f3e8ff");
+  } else if (armMode === "FAULT") {
+    drawRoundedPill(pos.sx, pos.sy - baseRadius - 22, "! ARM FAULT", "rgba(127, 29, 29, 0.92)", "#ef4444", "#fecaca");
+  }
 
   // 5. Top-left HUD: Pose + Message Rate
   ctx.save();
-  ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+  ctx.fillStyle = "rgba(15, 23, 42, 0.84)";
   ctx.strokeStyle = "#334155";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect(12, 12, 245, 58, 8);
+  ctx.roundRect(12, 12, 260, 58, 8);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = "#f1f5f9";
@@ -556,20 +905,27 @@ function draw() {
   ctx.fillText(`Rate: ${state.hz.toFixed(1)} Hz  |  Tx: ${state.lastTx}`, 22, 54);
   ctx.restore();
 
-  // 6. Top-right Corner HUD: LTL Task Specification from JSON
+  // 6. Top-right Corner HUD: LTL Task Specification from JSON (auto-wrapped)
   if (state.task) {
-    const boxW = 275;
-    const boxH = 86;
+    const boxW = Math.min(390, Math.max(290, w * 0.36));
     const bx = w - boxW - 12;
     const by = 12;
-    const goal = state.task.regions.find((r) => r.role === "goal");
-    const gStr = goal
-      ? `X∈[${goal.bounds.x_min}, ${goal.bounds.x_max}], Y∈[${goal.bounds.y_min}, ${goal.bounds.y_max}] cm`
-      : "";
     ctx.save();
-    ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
-    ctx.strokeStyle = state.goalReached ? "#22c55e" : "#334155";
-    ctx.lineWidth = state.goalReached ? 2 : 1;
+    ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const ltlLines = wrapLines(`LTL: ${state.task.ltl_formula}`, boxW - 24);
+    const goal = (state.task.regions || []).find((r) => r.role === "goal");
+    const isCover = (state.task.stages || []).some((s) => s.action === "pickup");
+    const detailLine = isCover
+      ? `Delivered: ${(state.arm && state.arm.delivered_count) || 0}/${(state.arm && state.arm.total_items) || 3} | Arm: ${armMode}`
+      : (goal
+          ? `Goal: X∈[${goal.bounds.x_min}, ${goal.bounds.x_max}], Y∈[${goal.bounds.y_min}, ${goal.bounds.y_max}] cm`
+          : "");
+    const boxH = 54 + ltlLines.length * 15 + (detailLine ? 18 : 0);
+
+    const complete = (isCover && state.arm && state.arm.mission_complete) || (!isCover && state.goalReached);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    ctx.strokeStyle = complete ? "#22c55e" : "#334155";
+    ctx.lineWidth = complete ? 2 : 1;
     ctx.beginPath();
     ctx.roundRect(bx, by, boxW, boxH, 8);
     ctx.fill();
@@ -577,20 +933,27 @@ function draw() {
 
     ctx.fillStyle = "#94a3b8";
     ctx.font = "bold 11px sans-serif";
-    ctx.fillText(`TASK SPEC: ${state.task.name.toUpperCase()}`, bx + 12, by + 20);
+    ctx.fillText(`TASK SPEC: ${state.task.name.toUpperCase()}`, bx + 12, by + 19);
 
     ctx.fillStyle = "#f8fafc";
-    ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`LTL: ${state.task.ltl_formula}`, bx + 12, by + 39);
-
-    ctx.fillStyle = "#cbd5e1";
     ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Goal: ${gStr}`, bx + 12, by + 57);
+    ltlLines.forEach((ln, idx) => {
+      ctx.fillText(ln, bx + 12, by + 37 + idx * 15);
+    });
 
-    const statusLabel = state.goalReached ? "GOAL REACHED ✓" : state.taskStatus;
-    ctx.fillStyle = state.goalReached ? "#4ade80" : "#f59e0b";
+    let curY = by + 37 + ltlLines.length * 15 + 3;
+    if (detailLine) {
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fillText(detailLine, bx + 12, curY);
+      curY += 18;
+    }
+
+    const statusLabel = complete
+      ? (isCover ? "MISSION COMPLETE ✓" : "GOAL REACHED ✓")
+      : state.taskStatus;
+    ctx.fillStyle = complete ? "#4ade80" : "#f59e0b";
     ctx.font = "bold 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(`Status: ${statusLabel}`, bx + 12, by + 75);
+    ctx.fillText(`Status: ${statusLabel}`, bx + 12, curY);
     ctx.restore();
   }
 
@@ -613,6 +976,17 @@ const dot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 const logEl = document.getElementById("uart-log");
 
+function appendLog(raw) {
+  if (!raw) return;
+  const lines = logEl.textContent === "Waiting for telemetry..."
+    ? []
+    : logEl.textContent.split("\n");
+  lines.push(raw);
+  if (lines.length > 30) lines.shift();
+  logEl.textContent = lines.join("\n");
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
 const evtSource = new EventSource("/events");
 evtSource.onopen = () => {
   dot.classList.add("live");
@@ -631,6 +1005,10 @@ evtSource.onmessage = (e) => {
   if (msg.type === "task_update") {
     state.task = msg.task;
     state.goalReached = false;
+    if (msg.task && msg.task.task_id) {
+      document.getElementById("sel-task").value = msg.task.task_id;
+    }
+    fitCameraToTask(msg.task);
     return;
   }
   if (msg.type === "task_status") {
@@ -641,6 +1019,16 @@ evtSource.onmessage = (e) => {
     }
     return;
   }
+  if (msg.type === "arm_state") {
+    state.arm = msg;
+    updateArmUI();
+    return;
+  }
+  if (msg.type === "uart_log") {
+    appendLog(msg.raw);
+    return;
+  }
+
   state.x = msg.x;
   state.y = msg.y;
   state.theta = msg.theta;
@@ -671,13 +1059,7 @@ evtSource.onmessage = (e) => {
   document.getElementById("val-cnt").textContent = state.msgCount;
 
   if (msg.raw) {
-    const lines = logEl.textContent === "Waiting for telemetry..."
-      ? []
-      : logEl.textContent.split("\n");
-    lines.push(msg.raw);
-    if (lines.length > 25) lines.shift();
-    logEl.textContent = lines.join("\n");
-    logEl.scrollTop = logEl.scrollHeight;
+    appendLog(msg.raw);
   }
 };
 </script>
@@ -692,7 +1074,7 @@ class Broadcaster:
         self._clients = []
 
     def subscribe(self):
-        q = queue.Queue(maxsize=64)
+        q = queue.Queue(maxsize=128)
         with self._lock:
             self._clients.append(q)
         return q
@@ -722,20 +1104,132 @@ SERIAL_LOCK = threading.Lock()
 POSE_LOCK = threading.Lock()
 LATEST_POSE = {"x": 0.0, "y": 0.0, "theta": 90.0}
 DEMO_CMD = "S"
+DEMO_ARM_CMD_QUEUE = queue.Queue()
 DEMO_OVERRIDE_POSE = None
 REACH_STOP_EVENT = threading.Event()
 REACH_THREAD = None
 
+ARM_STATE_LOCK = threading.Lock()
+ARM_DONE_EVENT = threading.Event()
+ARM_LAST_RESULT = None
+ARM_STATE = {
+    "mode": "IDLE",  # IDLE | PICKING | HOLDING | DROPPING | FAULT
+    "carrying": False,
+    "carried_from": None,
+    "items": {},
+    "delivered_count": 0,
+    "total_items": 0,
+    "mission_complete": False,
+}
 
-def send_uart_cmd(cmd_char):
+
+def get_arm_state_snapshot():
+    with ARM_STATE_LOCK:
+        snap = dict(ARM_STATE)
+        snap["items"] = dict(ARM_STATE["items"])
+        return snap
+
+
+def reset_arm_state_for_task(task_data):
+    stages = task_data.get("stages", [])
+    items = {}
+    for st in stages:
+        if st.get("action") == "pickup":
+            items[st["region"]] = "waiting"
+    with ARM_STATE_LOCK:
+        ARM_STATE["mode"] = "IDLE"
+        ARM_STATE["carrying"] = False
+        ARM_STATE["carried_from"] = None
+        ARM_STATE["items"] = items
+        ARM_STATE["delivered_count"] = 0
+        ARM_STATE["total_items"] = len(items)
+        ARM_STATE["mission_complete"] = False
+        snap = dict(ARM_STATE)
+        snap["items"] = dict(ARM_STATE["items"])
+    BROADCASTER.publish({"type": "arm_state", **snap})
+    return snap
+
+
+def handle_uart_arm_line(line):
+    """Parse RobotArm/Lab16_Tach_UART arm messages and broadcast state updates."""
+    global ARM_LAST_RESULT
+    clean = line.strip()
+    if not clean:
+        return
+    BROADCASTER.publish({"type": "uart_log", "raw": clean})
+
+    upper = clean.upper()
+    changed = False
+    done = False
+
+    with ARM_STATE_LOCK:
+        if "PICK START" in upper:
+            ARM_STATE["mode"] = "PICKING"
+            changed = True
+        elif "PICK DONE" in upper:
+            ARM_STATE["mode"] = "HOLDING"
+            ARM_STATE["carrying"] = True
+            ARM_LAST_RESULT = "PICK DONE"
+            changed = True
+            done = True
+        elif "PLACE START" in upper:
+            ARM_STATE["mode"] = "DROPPING"
+            changed = True
+        elif "PLACE DONE" in upper:
+            ARM_STATE["mode"] = "IDLE"
+            ARM_STATE["carrying"] = False
+            ARM_LAST_RESULT = "PLACE DONE"
+            changed = True
+            done = True
+        elif any(tok in upper for tok in ("PICK ABORTED", "PLACE ABORTED", "CYCLE ABORTED", "HOME ABORTED")):
+            ARM_STATE["mode"] = "FAULT"
+            ARM_LAST_RESULT = clean
+            changed = True
+            done = True
+        elif upper.startswith("ERR:"):
+            ARM_LAST_RESULT = clean
+            done = True
+        elif "STATE: IDLE" in upper:
+            ARM_STATE["mode"] = "IDLE"
+            ARM_STATE["carrying"] = False
+            changed = True
+        elif "STATE: HOLDING" in upper:
+            ARM_STATE["mode"] = "HOLDING"
+            ARM_STATE["carrying"] = True
+            changed = True
+        elif "STATE: FAULT" in upper:
+            ARM_STATE["mode"] = "FAULT"
+            changed = True
+        elif "MANUAL RECOVERY ENABLED" in upper or "ARM HOME" in upper:
+            ARM_STATE["mode"] = "IDLE"
+            ARM_STATE["carrying"] = False
+            ARM_STATE["carried_from"] = None
+            changed = True
+
+        snap = dict(ARM_STATE)
+        snap["items"] = dict(ARM_STATE["items"])
+
+    if changed:
+        BROADCASTER.publish({"type": "arm_state", **snap})
+    if done:
+        ARM_DONE_EVENT.set()
+
+
+def send_uart_cmd(cmd_char, status=None, publish_status=True):
     global DEMO_CMD
     cmd_char = cmd_char.upper()[:1]
     with SERIAL_LOCK:
         if SERIAL_FD is not None:
             os.write(SERIAL_FD, cmd_char.encode("ascii"))
         else:
-            DEMO_CMD = cmd_char
-    BROADCASTER.publish({"type": "task_status", "status": "MANUAL" if REACH_STOP_EVENT.is_set() else "EXECUTING", "tx": cmd_char})
+            if cmd_char in ("P", "D", "C", "Q", "M", "H"):
+                DEMO_CMD = "S"
+                DEMO_ARM_CMD_QUEUE.put(cmd_char)
+            else:
+                DEMO_CMD = cmd_char
+    if publish_status:
+        stat = status if status is not None else ("MANUAL" if REACH_STOP_EVENT.is_set() else "EXECUTING")
+        BROADCASTER.publish({"type": "task_status", "status": stat, "tx": cmd_char})
 
 
 def in_goal(x, y, task):
@@ -772,6 +1266,54 @@ def format_ltl(spec):
     return json.dumps(spec)
 
 
+def format_ltl_compact(spec):
+    op = spec.get("op", "")
+    args = spec.get("args", [])
+    if op == "atom":
+        return spec.get("region", "goal")
+    if op == "eventually" and args:
+        return f"F({format_ltl_compact(args[0])})"
+    if op == "always" and args:
+        return f"G({format_ltl_compact(args[0])})"
+    if op == "not" and args:
+        return f"!{format_ltl_compact(args[0])}"
+    if op == "and" and args:
+        return " & ".join(format_ltl_compact(a) for a in args)
+    if op == "or" and args:
+        return "(" + " | ".join(format_ltl_compact(a) for a in args) + ")"
+    return json.dumps(spec)
+
+
+def extract_mission_stages(spec):
+    """Extract ordered pickup/drop/goal stages from nested F/and/atom LTL specs."""
+    stages = []
+    drop_counter = 0
+
+    def walk(node):
+        nonlocal drop_counter
+        op = node.get("op", "")
+        args = node.get("args", [])
+        if op == "eventually" and args:
+            walk(args[0])
+        elif op == "and" and args:
+            for a in args:
+                walk(a)
+        elif op == "atom":
+            reg = node.get("region", "")
+            if reg.startswith("place") or reg.startswith("pick"):
+                suffix = reg[5:] if reg.startswith("place") else reg[4:]
+                label = f"Pick Place {suffix}" if suffix else f"Pick {reg}"
+                stages.append({"region": reg, "action": "pickup", "label": label})
+            elif reg == "home":
+                drop_counter += 1
+                stages.append({"region": "home", "action": "drop", "label": f"Drop #{drop_counter} at Home"})
+            elif reg == "goal":
+                stages.append({"region": "goal", "action": "goal", "label": "Goal"})
+
+    walk(spec)
+    return stages
+
+
 def halfspace_to_bounds(A, b):
     """Extract axis-aligned 2D bounding box from SatEX halfspaces A @ [x, y] <= b."""
     x_min, x_max, y_min, y_max = -100.0, 100.0, -100.0, 100.0
@@ -791,6 +1333,15 @@ def halfspace_to_bounds(A, b):
     return {"x_min": x_min, "x_max": x_max, "y_min": y_min, "y_max": y_max}
 
 
+def task_id_from_path(task_path):
+    base = os.path.basename(task_path)
+    if base == os.path.basename(COVER_PICK_PLACE_TASK):
+        return "cover-pick-place"
+    if base == os.path.basename(REACH_AVOID_TASK):
+        return "reach-avoid"
+    return "reach"
+
+
 def load_and_solve_task(task_path, satex_bin, start_xy=None):
     """Load a SatEX Problem JSON and run SatEX to synthesize waypoints from start_xy."""
     with open(task_path, "r", encoding="utf-8") as f:
@@ -807,14 +1358,29 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
         robot["initial_state"] = init_state
 
     regions = []
+    region_centers = {}
     for reg in problem.get("workspace", {}).get("regions", []):
         name = reg["name"]
-        role = "goal" if name == "goal" else ("start" if name == "start" else "arena")
+        if name == "goal":
+            role = "goal"
+        elif name == "start":
+            role = "start"
+        elif name == "home":
+            role = "home"
+        elif name.startswith("place") or name.startswith("pick"):
+            role = "pickup"
+        else:
+            role = "arena"
+        bounds = halfspace_to_bounds(reg["A"], reg["b"])
         regions.append({
             "name": name,
             "role": role,
-            "bounds": halfspace_to_bounds(reg["A"], reg["b"]),
+            "bounds": bounds,
         })
+        region_centers[name] = (
+            (bounds["x_min"] + bounds["x_max"]) / 2.0,
+            (bounds["y_min"] + bounds["y_max"]) / 2.0,
+        )
 
     obstacles = []
     for obs in problem.get("workspace", {}).get("obstacles", []):
@@ -824,7 +1390,10 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
         })
 
     spec = problem.get("specification", {})
-    ltl_str = format_ltl(spec)
+    stages = extract_mission_stages(spec)
+    is_cover = any(s["action"] in ("pickup", "drop") for s in stages)
+
+    ltl_str = format_ltl_compact(spec) if is_cover else format_ltl(spec)
     if obstacles:
         ltl_str = f"{ltl_str} & G !({robot_name} in {obstacles[0]['name']})"
 
@@ -839,7 +1408,7 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
         cmd = [
             satex_bin, "solve", solved_problem_path,
             "--min-horizon", "1",
-            "--max-horizon", "15",
+            "--max-horizon", "25",
             "--output", tmpdir,
         ]
         subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -851,7 +1420,73 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
         raise RuntimeError(f"SatEX failed to find a plan: status={result.get('status')}")
 
     raw_states = result["states"][robot_name]
-    waypoints = [[float(s[pos_idx[0]]), float(s[pos_idx[1]])] for s in raw_states]
+    raw_regions = result.get("regions", {}).get(robot_name, [])
+
+    if is_cover and raw_regions:
+        plan_steps = [{
+            "x": float(raw_states[0][pos_idx[0]]),
+            "y": float(raw_states[0][pos_idx[1]]),
+            "region": raw_regions[0],
+            "action": "transit",
+            "stage_idx": -1,
+            "label": "Start",
+        }]
+        stage_idx = 0
+        for t in range(len(raw_states)):
+            px = float(raw_states[t][pos_idx[0]])
+            py = float(raw_states[t][pos_idx[1]])
+            reg = raw_regions[t]
+            if stage_idx < len(stages) and reg == stages[stage_idx]["region"]:
+                st = stages[stage_idx]
+                cx, cy = region_centers[reg]
+                if obstacles and math.hypot(px - cx, py - cy) > 2.0:
+                    prev = plan_steps[-1]
+                    if math.hypot(px - prev["x"], py - prev["y"]) > 1.5:
+                        plan_steps.append({
+                            "x": px,
+                            "y": py,
+                            "region": reg,
+                            "action": "transit",
+                            "stage_idx": stage_idx,
+                            "label": f"Enter {reg}",
+                        })
+                plan_steps.append({
+                    "x": cx,
+                    "y": cy,
+                    "region": reg,
+                    "action": st["action"],
+                    "stage_idx": stage_idx,
+                    "label": st["label"],
+                })
+                stage_idx += 1
+            elif t > 0:
+                prev = plan_steps[-1]
+                if math.hypot(px - prev["x"], py - prev["y"]) > 1.5:
+                    plan_steps.append({
+                        "x": px,
+                        "y": py,
+                        "region": reg,
+                        "action": "transit",
+                        "stage_idx": stage_idx,
+                        "label": f"Transit ({reg})",
+                    })
+        if stage_idx != len(stages):
+            raise RuntimeError(f"Matched {stage_idx}/{len(stages)} mission stages in SatEX trace")
+        waypoints = [[s["x"], s["y"]] for s in plan_steps]
+    else:
+        waypoints = [[float(s[pos_idx[0]]), float(s[pos_idx[1]])] for s in raw_states]
+        plan_steps = [
+            {
+                "x": wp[0],
+                "y": wp[1],
+                "region": raw_regions[i] if i < len(raw_regions) else "arena",
+                "action": "goal" if i == len(waypoints) - 1 else "transit",
+                "stage_idx": 0 if i == len(waypoints) - 1 else -1,
+                "label": f"WP {i}",
+            }
+            for i, wp in enumerate(waypoints)
+        ]
+
     print(
         f"SatEX solved '{problem.get('name', 'task')}' from {robot['initial_state']} "
         f"in horizon={result.get('horizon')} ({result.get('stats', {}).get('search_elapsed', 0):.3f}s) "
@@ -859,35 +1494,62 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
     )
 
     return {
+        "task_id": task_id_from_path(task_path),
         "name": problem.get("name", "Simple Reach"),
         "ltl_formula": ltl_str,
         "specification": spec,
         "regions": regions,
         "obstacles": obstacles,
+        "stages": stages,
+        "plan_steps": plan_steps,
         "waypoints": waypoints,
         "solver_horizon": result.get("horizon"),
     }
 
 
-def reach_controller_loop():
-    """Plan from current (X, Y) using SatEX and send F/L/R/S over UART from any orientation."""
-    global TASK_DATA
-    with POSE_LOCK:
-        start_x = LATEST_POSE["x"]
-        start_y = LATEST_POSE["y"]
+def _sleep_interruptible(seconds):
+    deadline = time.monotonic() + seconds
+    while not REACH_STOP_EVENT.is_set():
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return True
+        time.sleep(min(0.05, rem))
+    return False
 
-    BROADCASTER.publish({"type": "task_status", "status": "PLANNING (SatEX)...", "tx": "—"})
-    try:
-        if os.path.exists(TASK_PATH):
-            TASK_DATA = load_and_solve_task(TASK_PATH, SATEX_BIN, start_xy=(start_x, start_y))
-            BROADCASTER.publish({"type": "task_update", "task": TASK_DATA})
-    except Exception as exc:
-        BROADCASTER.publish({"type": "task_status", "status": f"PLAN ERR: {exc}", "tx": "S"})
-        send_uart_cmd("S")
-        return
 
-    waypoints = TASK_DATA.get("waypoints", [[start_x, start_y]])
-    gx, gy = goal_center(TASK_DATA)
+def _execute_arm_action(cmd_char, expected_result, status_label, timeout_s=12.0):
+    global ARM_LAST_RESULT
+    send_uart_cmd("S", status=status_label, publish_status=False)
+    if not _sleep_interruptible(0.2):
+        return False, "STOPPED"
+
+    ARM_DONE_EVENT.clear()
+    with ARM_STATE_LOCK:
+        ARM_LAST_RESULT = None
+
+    BROADCASTER.publish({"type": "task_status", "status": status_label, "tx": cmd_char})
+    send_uart_cmd(cmd_char, publish_status=False)
+
+    deadline = time.monotonic() + timeout_s
+    while not REACH_STOP_EVENT.is_set():
+        if ARM_DONE_EVENT.wait(timeout=0.1):
+            break
+        if time.monotonic() >= deadline:
+            return False, "TIMEOUT"
+
+    if REACH_STOP_EVENT.is_set():
+        return False, "STOPPED"
+
+    with ARM_STATE_LOCK:
+        res = ARM_LAST_RESULT
+    if res == expected_result:
+        return True, res
+    return False, res or "UNKNOWN"
+
+
+def _run_single_goal_loop(task_data, start_x, start_y):
+    waypoints = task_data.get("waypoints", [[start_x, start_y]])
+    gx, gy = goal_center(task_data)
 
     wp_idx = 1 if len(waypoints) > 1 else 0
     while not REACH_STOP_EVENT.is_set():
@@ -896,8 +1558,8 @@ def reach_controller_loop():
             y = LATEST_POSE["y"]
             th = LATEST_POSE["theta"]
 
-        if in_goal(x, y, TASK_DATA):
-            send_uart_cmd("S")
+        if in_goal(x, y, task_data):
+            send_uart_cmd("S", publish_status=False)
             BROADCASTER.publish({"type": "task_status", "status": "GOAL REACHED ✓", "tx": "S"})
             return
 
@@ -915,29 +1577,138 @@ def reach_controller_loop():
                 wp_idx += 1
                 continue
             else:
-                send_uart_cmd("S")
+                send_uart_cmd("S", publish_status=False)
                 BROADCASTER.publish({"type": "task_status", "status": "GOAL REACHED ✓", "tx": "S"})
                 return
 
         target_deg = math.degrees(math.atan2(dy, dx))
         err_deg = (target_deg - th + 180.0) % 360.0 - 180.0
 
-        if abs(err_deg) > 8.0:
-            cmd = "L" if err_deg > 0 else "R"
-        else:
-            cmd = "F"
-
-        send_uart_cmd(cmd)
+        cmd = ("L" if err_deg > 0 else "R") if abs(err_deg) > 8.0 else "F"
         step_label = f"WP {min(wp_idx, len(waypoints) - 1)}/{max(1, len(waypoints) - 1)}"
-        BROADCASTER.publish({
-            "type": "task_status",
-            "status": f"EXECUTING ({step_label})",
-            "tx": cmd,
-        })
+        send_uart_cmd(cmd, status=f"EXECUTING ({step_label})")
         time.sleep(0.1)
 
-    send_uart_cmd("S")
+    send_uart_cmd("S", publish_status=False)
     BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
+
+
+def _run_cover_pick_place_loop(task_data):
+    reset_arm_state_for_task(task_data)
+    plan_steps = task_data.get("plan_steps", [])
+    step_idx = 1 if len(plan_steps) > 1 else 0
+
+    while not REACH_STOP_EVENT.is_set() and step_idx < len(plan_steps):
+        step = plan_steps[step_idx]
+        with POSE_LOCK:
+            x = LATEST_POSE["x"]
+            y = LATEST_POSE["y"]
+            th = LATEST_POSE["theta"]
+
+        dx = step["x"] - x
+        dy = step["y"] - y
+        dist = math.hypot(dx, dy)
+
+        if dist < 2.5:
+            action = step.get("action", "transit")
+            if action == "transit":
+                step_idx += 1
+                continue
+
+            if action == "pickup":
+                reg = step["region"]
+                ok, res = _execute_arm_action("P", "PICK DONE", f"PICKUP MODE — {reg.upper()}")
+                if not ok:
+                    send_uart_cmd("S", publish_status=False)
+                    if res != "STOPPED":
+                        BROADCASTER.publish({"type": "task_status", "status": f"ARM ERR: {res}", "tx": "S"})
+                    else:
+                        BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
+                    return
+                with ARM_STATE_LOCK:
+                    ARM_STATE["items"][reg] = "picked"
+                    ARM_STATE["carried_from"] = reg
+                    snap = dict(ARM_STATE)
+                    snap["items"] = dict(ARM_STATE["items"])
+                BROADCASTER.publish({"type": "arm_state", **snap})
+                step_idx += 1
+                continue
+
+            if action == "drop":
+                with ARM_STATE_LOCK:
+                    deliv_num = ARM_STATE["delivered_count"] + 1
+                    total = max(1, ARM_STATE["total_items"])
+                ok, res = _execute_arm_action("D", "PLACE DONE", f"DROP MODE — HOME (#{deliv_num}/{total})")
+                if not ok:
+                    send_uart_cmd("S", publish_status=False)
+                    if res != "STOPPED":
+                        BROADCASTER.publish({"type": "task_status", "status": f"ARM ERR: {res}", "tx": "S"})
+                    else:
+                        BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
+                    return
+                with ARM_STATE_LOCK:
+                    src = ARM_STATE["carried_from"]
+                    if src and src in ARM_STATE["items"]:
+                        ARM_STATE["items"][src] = "delivered"
+                    ARM_STATE["carried_from"] = None
+                    ARM_STATE["delivered_count"] += 1
+                    snap = dict(ARM_STATE)
+                    snap["items"] = dict(ARM_STATE["items"])
+                BROADCASTER.publish({"type": "arm_state", **snap})
+                step_idx += 1
+                continue
+
+            step_idx += 1
+            continue
+
+        target_deg = math.degrees(math.atan2(dy, dx))
+        err_deg = (target_deg - th + 180.0) % 360.0 - 180.0
+        cmd = ("L" if err_deg > 0 else "R") if abs(err_deg) > 8.0 else "F"
+        label = step.get("label", f"Step {step_idx}")
+        send_uart_cmd(cmd, status=f"DRIVING → {label}")
+        time.sleep(0.1)
+
+    send_uart_cmd("S", publish_status=False)
+    if REACH_STOP_EVENT.is_set():
+        BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
+        return
+
+    with ARM_STATE_LOCK:
+        ARM_STATE["mission_complete"] = True
+        delivered = ARM_STATE["delivered_count"]
+        total = ARM_STATE["total_items"]
+        snap = dict(ARM_STATE)
+        snap["items"] = dict(ARM_STATE["items"])
+    BROADCASTER.publish({"type": "arm_state", **snap})
+    BROADCASTER.publish({
+        "type": "task_status",
+        "status": f"MISSION COMPLETE ✓ ({delivered}/{total} DELIVERED)",
+        "tx": "S",
+    })
+
+
+def reach_controller_loop():
+    """Plan from current (X, Y) using SatEX and execute reach or cover pick-and-place."""
+    global TASK_DATA
+    with POSE_LOCK:
+        start_x = LATEST_POSE["x"]
+        start_y = LATEST_POSE["y"]
+
+    BROADCASTER.publish({"type": "task_status", "status": "PLANNING (SatEX)...", "tx": "—"})
+    try:
+        if os.path.exists(TASK_PATH):
+            TASK_DATA = load_and_solve_task(TASK_PATH, SATEX_BIN, start_xy=(start_x, start_y))
+            BROADCASTER.publish({"type": "task_update", "task": TASK_DATA})
+    except Exception as exc:
+        BROADCASTER.publish({"type": "task_status", "status": f"PLAN ERR: {exc}", "tx": "S"})
+        send_uart_cmd("S", publish_status=False)
+        return
+
+    is_cover = any(s.get("action") in ("pickup", "drop") for s in TASK_DATA.get("stages", []))
+    if is_cover:
+        _run_cover_pick_place_loop(TASK_DATA)
+    else:
+        _run_single_goal_loop(TASK_DATA, start_x, start_y)
 
 
 def start_reach_task():
@@ -975,6 +1746,14 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/state":
+            payload = {"task": TASK_DATA, "arm_state": get_arm_state_snapshot()}
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/robot.png":
             path = SPRITE_PATH if os.path.exists(SPRITE_PATH) else FALLBACK_SPRITE
             if not os.path.exists(path):
@@ -995,6 +1774,9 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             q = BROADCASTER.subscribe()
             try:
+                init_arm = json.dumps({"type": "arm_state", **get_arm_state_snapshot()})
+                self.wfile.write(f"data: {init_arm}\n\n".encode("utf-8"))
+                self.wfile.flush()
                 while True:
                     msg = q.get()
                     self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
@@ -1021,12 +1803,18 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
             if action == "select_task":
                 global TASK_PATH, TASK_DATA
                 stop_reach_task()
-                choice = body.get("task", "reach")
-                TASK_PATH = REACH_AVOID_TASK if choice == "reach-avoid" else DEFAULT_TASK
+                choice = body.get("task", "cover-pick-place")
+                if choice == "cover-pick-place":
+                    TASK_PATH = COVER_PICK_PLACE_TASK
+                elif choice == "reach-avoid":
+                    TASK_PATH = REACH_AVOID_TASK
+                else:
+                    TASK_PATH = REACH_TASK
                 with POSE_LOCK:
                     sx, sy = LATEST_POSE["x"], LATEST_POSE["y"]
                 if os.path.exists(TASK_PATH):
                     TASK_DATA = load_and_solve_task(TASK_PATH, SATEX_BIN, start_xy=(sx, sy))
+                    reset_arm_state_for_task(TASK_DATA)
                     BROADCASTER.publish({"type": "task_update", "task": TASK_DATA})
                     BROADCASTER.publish({"type": "task_status", "status": "READY", "tx": "S"})
             elif action == "run_reach":
@@ -1124,6 +1912,8 @@ def serial_reader_loop(port, baud):
                         "right": int(m.group(5)) if m.group(5) else 0,
                         "raw": line,
                     })
+                elif line:
+                    handle_uart_arm_line(line)
     finally:
         with SERIAL_LOCK:
             SERIAL_FD = None
@@ -1131,11 +1921,16 @@ def serial_reader_loop(port, baud):
 
 
 def demo_loop():
-    """Simulates Lab16_Tach_UART responding to F/B/L/R/S/Z at 10 Hz."""
+    """Simulates Lab16_Tach_UART drive + odometry (10 Hz) + RobotArm UART commands."""
     global DEMO_CMD, DEMO_OVERRIDE_POSE
-    BROADCASTER.publish({"type": "status", "text": "Demo Mode (10 Hz)"})
+    BROADCASTER.publish({"type": "status", "text": "Demo Mode (10 Hz Drive + Arm)"})
     x, y, th = 0.0, 0.0, 90.0
     steps_l, steps_r = 0, 0
+
+    demo_arm_state = "IDLE"   # IDLE | HOLDING | FAULT
+    demo_arm_busy = False
+    demo_arm_phase = None
+    demo_arm_deadline = 0.0
 
     while True:
         with SERIAL_LOCK:
@@ -1146,29 +1941,109 @@ def demo_loop():
             if cmd == "Z":
                 DEMO_CMD = "S"
 
+        # Process any queued one-shot arm commands (P, D, C, Q, M, H)
+        while not DEMO_ARM_CMD_QUEUE.empty():
+            arm_cmd = DEMO_ARM_CMD_QUEUE.get_nowait()
+            if arm_cmd == "Q":
+                handle_uart_arm_line(f"STATE: {demo_arm_state}")
+            elif arm_cmd == "M":
+                if demo_arm_state == "FAULT":
+                    demo_arm_state = "IDLE"
+                    demo_arm_busy = False
+                    demo_arm_phase = None
+                    handle_uart_arm_line("MANUAL RECOVERY ENABLED")
+            elif arm_cmd == "H":
+                demo_arm_state = "IDLE"
+                demo_arm_busy = False
+                demo_arm_phase = None
+                handle_uart_arm_line("ARM HOME")
+            elif arm_cmd == "P":
+                if demo_arm_busy:
+                    handle_uart_arm_line("ERR: ARM BUSY")
+                elif demo_arm_state != "IDLE":
+                    handle_uart_arm_line("ERR: NOT READY TO PICK")
+                else:
+                    demo_arm_busy = True
+                    demo_arm_phase = "PICK"
+                    demo_arm_deadline = time.monotonic() + 1.8
+                    handle_uart_arm_line("PICK START")
+            elif arm_cmd == "D":
+                if demo_arm_busy:
+                    handle_uart_arm_line("ERR: ARM BUSY")
+                elif demo_arm_state != "HOLDING":
+                    handle_uart_arm_line("ERR: NOT READY TO PLACE")
+                else:
+                    demo_arm_busy = True
+                    demo_arm_phase = "PLACE"
+                    demo_arm_deadline = time.monotonic() + 1.8
+                    handle_uart_arm_line("PLACE START")
+            elif arm_cmd == "C":
+                if demo_arm_busy:
+                    handle_uart_arm_line("ERR: ARM BUSY")
+                elif demo_arm_state != "IDLE":
+                    handle_uart_arm_line("ERR: NOT READY TO PICK")
+                else:
+                    demo_arm_busy = True
+                    demo_arm_phase = "CYCLE_PICK"
+                    demo_arm_deadline = time.monotonic() + 1.8
+                    handle_uart_arm_line("PICK START")
+
+        # Advance simulated arm sequence if active
+        if demo_arm_busy and time.monotonic() >= demo_arm_deadline:
+            if demo_arm_phase == "PICK":
+                demo_arm_state = "HOLDING"
+                demo_arm_busy = False
+                demo_arm_phase = None
+                handle_uart_arm_line("PICK DONE")
+            elif demo_arm_phase == "PLACE":
+                demo_arm_state = "IDLE"
+                demo_arm_busy = False
+                demo_arm_phase = None
+                handle_uart_arm_line("PLACE DONE")
+            elif demo_arm_phase == "CYCLE_PICK":
+                demo_arm_state = "HOLDING"
+                handle_uart_arm_line("PICK DONE")
+                demo_arm_phase = "CYCLE_WAIT"
+                demo_arm_deadline = time.monotonic() + 1.0
+            elif demo_arm_phase == "CYCLE_WAIT":
+                demo_arm_phase = "CYCLE_PLACE"
+                demo_arm_deadline = time.monotonic() + 1.8
+                handle_uart_arm_line("PLACE START")
+            elif demo_arm_phase == "CYCLE_PLACE":
+                demo_arm_state = "IDLE"
+                demo_arm_busy = False
+                demo_arm_phase = None
+                handle_uart_arm_line("PLACE DONE")
+                handle_uart_arm_line("CYCLE DONE")
+
         if cmd == "Z":
             x, y, th = 0.0, 0.0, 90.0
             steps_l, steps_r = 0, 0
-        elif cmd == "F":
-            rad = math.radians(th)
-            x += 1.6 * math.cos(rad)
-            y += 1.6 * math.sin(rad)
-            steps_l += 26
-            steps_r += 26
-        elif cmd == "B":
-            rad = math.radians(th)
-            x -= 1.6 * math.cos(rad)
-            y -= 1.6 * math.sin(rad)
-            steps_l -= 26
-            steps_r -= 26
-        elif cmd == "L":
-            th = (th + 6.0 + 180.0) % 360.0 - 180.0
-            steps_l -= 12
-            steps_r += 12
-        elif cmd == "R":
-            th = (th - 6.0 + 180.0) % 360.0 - 180.0
-            steps_l += 12
-            steps_r -= 12
+            demo_arm_state = "IDLE"
+            demo_arm_busy = False
+            demo_arm_phase = None
+            reset_arm_state_for_task(TASK_DATA)
+        elif not demo_arm_busy:
+            if cmd == "F":
+                rad = math.radians(th)
+                x += 1.6 * math.cos(rad)
+                y += 1.6 * math.sin(rad)
+                steps_l += 26
+                steps_r += 26
+            elif cmd == "B":
+                rad = math.radians(th)
+                x -= 1.6 * math.cos(rad)
+                y -= 1.6 * math.sin(rad)
+                steps_l -= 26
+                steps_r -= 26
+            elif cmd == "L":
+                th = (th + 6.0 + 180.0) % 360.0 - 180.0
+                steps_l -= 12
+                steps_r += 12
+            elif cmd == "R":
+                th = (th - 6.0 + 180.0) % 360.0 - 180.0
+                steps_l += 12
+                steps_r -= 12
 
         with POSE_LOCK:
             LATEST_POSE["x"] = x
@@ -1192,7 +2067,7 @@ def find_default_port():
 
 def main():
     global TASK_DATA, TASK_PATH, SATEX_BIN
-    parser = argparse.ArgumentParser(description="TI-RSLK HITL LTL Reach Simulator")
+    parser = argparse.ArgumentParser(description="TI-RSLK HITL LTL Cover Pick & Place Simulator")
     parser.add_argument("-p", "--port", default=None, help="Serial port (default: auto-detect /dev/cu.usbmodem*)")
     parser.add_argument("-b", "--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument("-t", "--task", default=DEFAULT_TASK, help="Path to SatEX Problem JSON file")
@@ -1209,7 +2084,16 @@ def main():
         TASK_DATA = load_and_solve_task(TASK_PATH, SATEX_BIN)
     else:
         print(f"Warning: task file not found at {TASK_PATH}")
-        TASK_DATA = {"name": "Simple Reach", "ltl_formula": "F (r1 in goal)", "regions": [], "waypoints": []}
+        TASK_DATA = {
+            "task_id": "cover-pick-place",
+            "name": "Cover Pick & Place",
+            "ltl_formula": "F(place1 & F(home & F(place2 & F(home & F(place3 & F(home))))))",
+            "regions": [],
+            "stages": [],
+            "plan_steps": [],
+            "waypoints": [],
+        }
+    reset_arm_state_for_task(TASK_DATA)
 
     if args.demo:
         t = threading.Thread(target=demo_loop, daemon=True)
@@ -1224,7 +2108,7 @@ def main():
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port_http), HitlHandler)
     url = f"http://127.0.0.1:{args.port_http}"
-    print(f"HITL Reach Visualizer running at {url} (Ctrl+C to quit)")
+    print(f"HITL Simulator running at {url} (Ctrl+C to quit)")
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
 
