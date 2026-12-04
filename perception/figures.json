@@ -1,0 +1,13 @@
+{
+  "dictionary": "DICT_4X4_50",
+  "tag_size_cm": 4.0,
+  "figures": {
+    "0": "minifigure 0",
+    "1": "minifigure 1",
+    "2": "minifigure 2",
+    "3": "minifigure 3",
+    "4": "minifigure 4",
+    "5": "minifigure 5"
+  },
+  "landmarks": {}
+}
