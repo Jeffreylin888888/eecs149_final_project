@@ -38,7 +38,7 @@ This product includes software developed by Cyber-Physical & Systems Lab at UCLA
 
 Hardware-in-the-loop (HITL) 2D top-view simulator (`hitl_sim.py`) connecting the SatEX LTL planner to the TI-RSLK MAX over 10 Hz UART, supporting both wheel drive (`F/B/L/R/S/Z`) and robot-arm pick/place (`P/D/C/Q/M/H`) via unified `Lab16_Tach_UART` firmware:
 
-- **Files:** `hitl_sim.py`, `cover_pick_place_task.json` (`F(place1 & F(home & F(place2 & F(home & F(place3 & F(home))))))`), `reach_task.json` (`F (r1 in goal)`), `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`), and `rslk_top_view.png`.
+- **Files:** `hitl_sim.py`, `cover_pick_place_task.json` (`F(place1 & F(home)) & F(place2 & F(home)) & F(place3 & F(home))` with one-at-a-time return-to-home constraints), `reach_task.json` (`F (r1 in goal)`), `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`), and `rslk_top_view.png`.
 - **1. Flash the unified MSP432 firmware** (from `/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00`):
   ```sh
   /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \

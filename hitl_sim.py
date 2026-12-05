@@ -260,7 +260,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <aside id="sidebar">
     <div>
       <h1>TI-RSLK MAX HITL Sim</h1>
-      <div class="sub">LTL Cover Pick-and-Place &amp; Drive/Arm UART</div>
+      <div class="sub">LTL Cover Pick-and-Place &amp; PID Controller</div>
     </div>
 
     <div class="badge">
@@ -307,7 +307,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div>
           <div class="metric-label">Last UART Tx</div>
-          <div class="metric-val" id="val-tx" style="color:#f59e0b">—</div>
+          <div class="metric-val" id="val-tx" style="color:#f59e0b;font-size:14px">—</div>
         </div>
       </div>
     </div>
@@ -315,7 +315,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-title">LTL Task &amp; Drive Control</div>
       <select id="sel-task" style="width:100%;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:#1e293b;color:#f1f5f9;border:1px solid #334155;font-size:12px;">
-        <option value="cover-pick-place">Cover Pick &amp; Place (3 Places)</option>
+        <option value="cover-pick-place">Cover Pick &amp; Place (Order-Free, 3 Places)</option>
         <option value="reach">Simple Reach — F (r1 in goal)</option>
         <option value="reach-avoid">Reach-Avoid — F (goal) &amp; G !(obstacle)</option>
       </select>
@@ -1390,10 +1390,14 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
         })
 
     spec = problem.get("specification", {})
-    stages = extract_mission_stages(spec)
-    is_cover = any(s["action"] in ("pickup", "drop") for s in stages)
+    pickup_regions = [r["name"] for r in regions if r["role"] == "pickup"]
+    has_home = any(r["role"] == "home" for r in regions)
+    is_cover = bool(pickup_regions and has_home)
 
-    ltl_str = format_ltl_compact(spec) if is_cover else format_ltl(spec)
+    if is_cover:
+        ltl_str = " & ".join(f"F({p} & F(home))" for p in pickup_regions) + " & G(p_i -> !p_j U home)"
+    else:
+        ltl_str = format_ltl(spec)
     if obstacles:
         ltl_str = f"{ltl_str} & G !({robot_name} in {obstacles[0]['name']})"
 
@@ -1423,6 +1427,11 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
     raw_regions = result.get("regions", {}).get(robot_name, [])
 
     if is_cover and raw_regions:
+        # Derive pickup/drop sequence dynamically in whatever order SatEX chose
+        remaining_pickups = set(pickup_regions)
+        carrying = None
+        drop_num = 0
+        stages = []
         plan_steps = [{
             "x": float(raw_states[0][pos_idx[0]]),
             "y": float(raw_states[0][pos_idx[1]]),
@@ -1431,13 +1440,17 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
             "stage_idx": -1,
             "label": "Start",
         }]
-        stage_idx = 0
         for t in range(len(raw_states)):
             px = float(raw_states[t][pos_idx[0]])
             py = float(raw_states[t][pos_idx[1]])
             reg = raw_regions[t]
-            if stage_idx < len(stages) and reg == stages[stage_idx]["region"]:
-                st = stages[stage_idx]
+            if carrying is None and reg in remaining_pickups:
+                remaining_pickups.remove(reg)
+                carrying = reg
+                suffix = reg[5:] if reg.startswith("place") else reg[4:]
+                label = f"Pick Place {suffix}" if suffix else f"Pick {reg}"
+                stage_idx = len(stages)
+                stages.append({"region": reg, "action": "pickup", "label": label})
                 cx, cy = region_centers[reg]
                 if obstacles and math.hypot(px - cx, py - cy) > 2.0:
                     prev = plan_steps[-1]
@@ -1454,11 +1467,36 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
                     "x": cx,
                     "y": cy,
                     "region": reg,
-                    "action": st["action"],
+                    "action": "pickup",
                     "stage_idx": stage_idx,
-                    "label": st["label"],
+                    "label": label,
                 })
-                stage_idx += 1
+            elif carrying is not None and reg == "home":
+                drop_num += 1
+                label = f"Drop #{drop_num} at Home ({carrying.upper()})"
+                stage_idx = len(stages)
+                stages.append({"region": "home", "action": "drop", "label": label})
+                carrying = None
+                cx, cy = region_centers["home"]
+                if obstacles and math.hypot(px - cx, py - cy) > 2.0:
+                    prev = plan_steps[-1]
+                    if math.hypot(px - prev["x"], py - prev["y"]) > 1.5:
+                        plan_steps.append({
+                            "x": px,
+                            "y": py,
+                            "region": reg,
+                            "action": "transit",
+                            "stage_idx": stage_idx,
+                            "label": "Enter home",
+                        })
+                plan_steps.append({
+                    "x": cx,
+                    "y": cy,
+                    "region": "home",
+                    "action": "drop",
+                    "stage_idx": stage_idx,
+                    "label": label,
+                })
             elif t > 0:
                 prev = plan_steps[-1]
                 if math.hypot(px - prev["x"], py - prev["y"]) > 1.5:
@@ -1467,13 +1505,16 @@ def load_and_solve_task(task_path, satex_bin, start_xy=None):
                         "y": py,
                         "region": reg,
                         "action": "transit",
-                        "stage_idx": stage_idx,
+                        "stage_idx": len(stages),
                         "label": f"Transit ({reg})",
                     })
-        if stage_idx != len(stages):
-            raise RuntimeError(f"Matched {stage_idx}/{len(stages)} mission stages in SatEX trace")
+        if remaining_pickups or carrying is not None:
+            raise RuntimeError(
+                f"Incomplete cover trace: remaining={sorted(remaining_pickups)}, carrying={carrying}"
+            )
         waypoints = [[s["x"], s["y"]] for s in plan_steps]
     else:
+        stages = extract_mission_stages(spec)
         waypoints = [[float(s[pos_idx[0]]), float(s[pos_idx[1]])] for s in raw_states]
         plan_steps = [
             {
@@ -1547,9 +1588,114 @@ def _execute_arm_action(cmd_char, expected_result, status_label, timeout_s=12.0)
     return False, res or "UNKNOWN"
 
 
+class PIDController:
+    """Discrete-time PID controller with integral anti-windup and output clamping."""
+
+    def __init__(self, kp, ki, kd, output_limit=1.0, integral_limit=None):
+        self.kp = float(kp)
+        self.ki = float(ki)
+        self.kd = float(kd)
+        self.output_limit = float(output_limit)
+        self.integral_limit = (
+            float(integral_limit) if integral_limit is not None else float(output_limit)
+        )
+        self.integral = 0.0
+        self.prev_error = None
+
+    def reset(self):
+        self.integral = 0.0
+        self.prev_error = None
+
+    def update(self, error, dt):
+        dt = max(1e-3, min(0.5, float(dt)))
+        deriv = 0.0 if self.prev_error is None else (error - self.prev_error) / dt
+        self.prev_error = error
+        self.integral = max(
+            -self.integral_limit,
+            min(self.integral_limit, self.integral + error * dt),
+        )
+        out = self.kp * error + self.ki * self.integral + self.kd * deriv
+        return max(-self.output_limit, min(self.output_limit, out))
+
+
+class WaypointPIDController:
+    """Dual-loop (heading + distance) PID controller outputting time-proportional F/L/R/S."""
+
+    CONTROL_PERIOD_S = 0.1
+    HEADING_DEADBAND_DEG = 4.0
+    MIN_PULSE_FRAC = 0.20
+    FULL_DUTY_FRAC = 0.90
+
+    def __init__(
+        self,
+        kp_ang=0.035,
+        ki_ang=0.004,
+        kd_ang=0.004,
+        kp_lin=0.060,
+        ki_lin=0.008,
+        kd_lin=0.008,
+    ):
+        self.angular_pid = PIDController(
+            kp=kp_ang, ki=ki_ang, kd=kd_ang, output_limit=1.0, integral_limit=30.0
+        )
+        self.linear_pid = PIDController(
+            kp=kp_lin, ki=ki_lin, kd=kd_lin, output_limit=1.0, integral_limit=25.0
+        )
+
+    def reset(self):
+        self.angular_pid.reset()
+        self.linear_pid.reset()
+
+    def compute(self, x, y, theta_deg, target_x, target_y, dt, transit=False):
+        dx = target_x - x
+        dy = target_y - y
+        dist = math.hypot(dx, dy)
+        target_deg = math.degrees(math.atan2(dy, dx))
+        err_deg = (target_deg - theta_deg + 180.0) % 360.0 - 180.0
+
+        u_ang = self.angular_pid.update(err_deg, dt)
+        if abs(err_deg) > self.HEADING_DEADBAND_DEG:
+            self.linear_pid.reset()
+            cmd = "L" if u_ang >= 0.0 else "R"
+            duty = min(1.0, max(self.MIN_PULSE_FRAC, abs(u_ang)))
+            return cmd, duty, dist, err_deg
+
+        eff_dist = max(dist, 18.0) if transit else dist
+        u_lin = self.linear_pid.update(eff_dist, dt)
+        duty = min(1.0, max(self.MIN_PULSE_FRAC, u_lin))
+        return "F", duty, dist, err_deg
+
+
+def _apply_pid_pulse(cmd, duty, status_label, period_s=WaypointPIDController.CONTROL_PERIOD_S):
+    """Modulate single-char F/L/R/S UART commands by PID duty cycle over one control period."""
+    pct = int(round(duty * 100.0))
+    tx_label = f"{cmd} {pct}%"
+    if duty <= 0.05 or cmd == "S":
+        send_uart_cmd("S", publish_status=False)
+        BROADCASTER.publish({"type": "task_status", "status": status_label, "tx": "S"})
+        _sleep_interruptible(period_s)
+        return
+
+    send_uart_cmd(cmd, publish_status=False)
+    BROADCASTER.publish({"type": "task_status", "status": status_label, "tx": tx_label})
+
+    if duty >= WaypointPIDController.FULL_DUTY_FRAC:
+        _sleep_interruptible(period_s)
+        return
+
+    on_time = max(0.02, min(period_s - 0.02, duty * period_s))
+    off_time = period_s - on_time
+    if not _sleep_interruptible(on_time):
+        return
+    send_uart_cmd("S", publish_status=False)
+    _sleep_interruptible(off_time)
+
+
 def _run_single_goal_loop(task_data, start_x, start_y):
     waypoints = task_data.get("waypoints", [[start_x, start_y]])
     gx, gy = goal_center(task_data)
+    pid = WaypointPIDController()
+    last_t = time.monotonic()
 
     wp_idx = 1 if len(waypoints) > 1 else 0
     while not REACH_STOP_EVENT.is_set():
@@ -1565,29 +1711,33 @@ def _run_single_goal_loop(task_data, start_x, start_y):
 
         if wp_idx < len(waypoints):
             wx, wy = waypoints[wp_idx]
+            is_transit = wp_idx < len(waypoints) - 1
         else:
             wx, wy = gx, gy
+            is_transit = False
 
         dx = wx - x
         dy = wy - y
         dist = math.hypot(dx, dy)
+        tol = 3.0 if is_transit else 2.0
 
-        if dist < 2.5:
+        if dist < tol:
             if wp_idx < len(waypoints):
                 wp_idx += 1
+                pid.reset()
                 continue
             else:
                 send_uart_cmd("S", publish_status=False)
                 BROADCASTER.publish({"type": "task_status", "status": "GOAL REACHED ✓", "tx": "S"})
                 return
 
-        target_deg = math.degrees(math.atan2(dy, dx))
-        err_deg = (target_deg - th + 180.0) % 360.0 - 180.0
+        now = time.monotonic()
+        dt = now - last_t
+        last_t = now
 
-        cmd = ("L" if err_deg > 0 else "R") if abs(err_deg) > 8.0 else "F"
+        cmd, duty, _, _ = pid.compute(x, y, th, wx, wy, dt, transit=is_transit)
         step_label = f"WP {min(wp_idx, len(waypoints) - 1)}/{max(1, len(waypoints) - 1)}"
-        send_uart_cmd(cmd, status=f"EXECUTING ({step_label})")
-        time.sleep(0.1)
+        _apply_pid_pulse(cmd, duty, f"PID ({step_label})")
 
     send_uart_cmd("S", publish_status=False)
     BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
@@ -1597,6 +1747,8 @@ def _run_cover_pick_place_loop(task_data):
     reset_arm_state_for_task(task_data)
     plan_steps = task_data.get("plan_steps", [])
     step_idx = 1 if len(plan_steps) > 1 else 0
+    pid = WaypointPIDController()
+    last_t = time.monotonic()
 
     while not REACH_STOP_EVENT.is_set() and step_idx < len(plan_steps):
         step = plan_steps[step_idx]
@@ -1608,11 +1760,13 @@ def _run_cover_pick_place_loop(task_data):
         dx = step["x"] - x
         dy = step["y"] - y
         dist = math.hypot(dx, dy)
+        action = step.get("action", "transit")
+        tol = 3.0 if action == "transit" else 2.0
 
-        if dist < 2.5:
-            action = step.get("action", "transit")
+        if dist < tol:
             if action == "transit":
                 step_idx += 1
+                pid.reset()
                 continue
 
             if action == "pickup":
@@ -1632,6 +1786,8 @@ def _run_cover_pick_place_loop(task_data):
                     snap["items"] = dict(ARM_STATE["items"])
                 BROADCASTER.publish({"type": "arm_state", **snap})
                 step_idx += 1
+                pid.reset()
+                last_t = time.monotonic()
                 continue
 
             if action == "drop":
@@ -1656,17 +1812,23 @@ def _run_cover_pick_place_loop(task_data):
                     snap["items"] = dict(ARM_STATE["items"])
                 BROADCASTER.publish({"type": "arm_state", **snap})
                 step_idx += 1
+                pid.reset()
+                last_t = time.monotonic()
                 continue
 
             step_idx += 1
+            pid.reset()
             continue
 
-        target_deg = math.degrees(math.atan2(dy, dx))
-        err_deg = (target_deg - th + 180.0) % 360.0 - 180.0
-        cmd = ("L" if err_deg > 0 else "R") if abs(err_deg) > 8.0 else "F"
+        now = time.monotonic()
+        dt = now - last_t
+        last_t = now
+
+        cmd, duty, _, _ = pid.compute(
+            x, y, th, step["x"], step["y"], dt, transit=(action == "transit")
+        )
         label = step.get("label", f"Step {step_idx}")
-        send_uart_cmd(cmd, status=f"DRIVING → {label}")
-        time.sleep(0.1)
+        _apply_pid_pulse(cmd, duty, f"PID → {label}")
 
     send_uart_cmd("S", publish_status=False)
     if REACH_STOP_EVENT.is_set():
@@ -1679,12 +1841,12 @@ def _run_cover_pick_place_loop(task_data):
         total = ARM_STATE["total_items"]
         snap = dict(ARM_STATE)
         snap["items"] = dict(ARM_STATE["items"])
-    BROADCASTER.publish({"type": "arm_state", **snap})
     BROADCASTER.publish({
         "type": "task_status",
         "status": f"MISSION COMPLETE ✓ ({delivered}/{total} DELIVERED)",
         "tx": "S",
     })
+    BROADCASTER.publish({"type": "arm_state", **snap})
 
 
 def reach_controller_loop():
@@ -1921,16 +2083,17 @@ def serial_reader_loop(port, baud):
 
 
 def demo_loop():
-    """Simulates Lab16_Tach_UART drive + odometry (10 Hz) + RobotArm UART commands."""
+    """Simulates Lab16_Tach_UART drive (50 Hz physics, 10 Hz odometry) + RobotArm UART."""
     global DEMO_CMD, DEMO_OVERRIDE_POSE
     BROADCASTER.publish({"type": "status", "text": "Demo Mode (10 Hz Drive + Arm)"})
     x, y, th = 0.0, 0.0, 90.0
-    steps_l, steps_r = 0, 0
+    steps_l_f, steps_r_f = 0.0, 0.0
 
     demo_arm_state = "IDLE"   # IDLE | HOLDING | FAULT
     demo_arm_busy = False
     demo_arm_phase = None
     demo_arm_deadline = 0.0
+    pub_div = 0
 
     while True:
         with SERIAL_LOCK:
@@ -2016,9 +2179,10 @@ def demo_loop():
                 handle_uart_arm_line("PLACE DONE")
                 handle_uart_arm_line("CYCLE DONE")
 
+        # 50 Hz (20 ms) kinematics step matching Lab16_Tach_UART SysTick rate
         if cmd == "Z":
             x, y, th = 0.0, 0.0, 90.0
-            steps_l, steps_r = 0, 0
+            steps_l_f, steps_r_f = 0.0, 0.0
             demo_arm_state = "IDLE"
             demo_arm_busy = False
             demo_arm_phase = None
@@ -2026,38 +2190,43 @@ def demo_loop():
         elif not demo_arm_busy:
             if cmd == "F":
                 rad = math.radians(th)
-                x += 1.6 * math.cos(rad)
-                y += 1.6 * math.sin(rad)
-                steps_l += 26
-                steps_r += 26
+                x += 0.32 * math.cos(rad)
+                y += 0.32 * math.sin(rad)
+                steps_l_f += 5.2
+                steps_r_f += 5.2
             elif cmd == "B":
                 rad = math.radians(th)
-                x -= 1.6 * math.cos(rad)
-                y -= 1.6 * math.sin(rad)
-                steps_l -= 26
-                steps_r -= 26
+                x -= 0.32 * math.cos(rad)
+                y -= 0.32 * math.sin(rad)
+                steps_l_f -= 5.2
+                steps_r_f -= 5.2
             elif cmd == "L":
-                th = (th + 6.0 + 180.0) % 360.0 - 180.0
-                steps_l -= 12
-                steps_r += 12
+                th = (th + 1.2 + 180.0) % 360.0 - 180.0
+                steps_l_f -= 2.4
+                steps_r_f += 2.4
             elif cmd == "R":
-                th = (th - 6.0 + 180.0) % 360.0 - 180.0
-                steps_l += 12
-                steps_r -= 12
+                th = (th - 1.2 + 180.0) % 360.0 - 180.0
+                steps_l_f += 2.4
+                steps_r_f -= 2.4
 
         with POSE_LOCK:
             LATEST_POSE["x"] = x
             LATEST_POSE["y"] = y
             LATEST_POSE["theta"] = th
 
-        raw = f"X={x:.1f} cm, Y={y:.1f} cm, Th={th:.1f} deg, L={steps_l}, R={steps_r}"
-        BROADCASTER.publish({
-            "type": "pose",
-            "x": x, "y": y, "theta": th,
-            "left": steps_l, "right": steps_r,
-            "raw": raw,
-        })
-        time.sleep(0.1)
+        pub_div += 1
+        if pub_div >= 5:
+            pub_div = 0
+            steps_l = int(round(steps_l_f))
+            steps_r = int(round(steps_r_f))
+            raw = f"X={x:.1f} cm, Y={y:.1f} cm, Th={th:.1f} deg, L={steps_l}, R={steps_r}"
+            BROADCASTER.publish({
+                "type": "pose",
+                "x": x, "y": y, "theta": th,
+                "left": steps_l, "right": steps_r,
+                "raw": raw,
+            })
+        time.sleep(0.02)
 
 
 def find_default_port():
@@ -2087,7 +2256,7 @@ def main():
         TASK_DATA = {
             "task_id": "cover-pick-place",
             "name": "Cover Pick & Place",
-            "ltl_formula": "F(place1 & F(home & F(place2 & F(home & F(place3 & F(home))))))",
+            "ltl_formula": "F(place1 & F(home)) & F(place2 & F(home)) & F(place3 & F(home)) & G(p_i -> !p_j U home)",
             "regions": [],
             "stages": [],
             "plan_steps": [],

@@ -54,58 +54,119 @@
     }
   ],
   "specification": {
-    "op": "eventually",
+    "op": "and",
     "args": [
       {
-        "op": "and",
+        "op": "eventually",
         "args": [
-          {"op": "atom", "robot": "r1", "region": "place1"},
           {
-            "op": "eventually",
+            "op": "and",
             "args": [
+              {"op": "atom", "robot": "r1", "region": "place1"},
               {
-                "op": "and",
+                "op": "eventually",
+                "args": [{"op": "atom", "robot": "r1", "region": "home"}]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "eventually",
+        "args": [
+          {
+            "op": "and",
+            "args": [
+              {"op": "atom", "robot": "r1", "region": "place2"},
+              {
+                "op": "eventually",
+                "args": [{"op": "atom", "robot": "r1", "region": "home"}]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "eventually",
+        "args": [
+          {
+            "op": "and",
+            "args": [
+              {"op": "atom", "robot": "r1", "region": "place3"},
+              {
+                "op": "eventually",
+                "args": [{"op": "atom", "robot": "r1", "region": "home"}]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "always",
+        "args": [
+          {
+            "op": "implies",
+            "args": [
+              {"op": "atom", "robot": "r1", "region": "place1"},
+              {
+                "op": "until",
                 "args": [
-                  {"op": "atom", "robot": "r1", "region": "home"},
                   {
-                    "op": "eventually",
+                    "op": "and",
                     "args": [
-                      {
-                        "op": "and",
-                        "args": [
-                          {"op": "atom", "robot": "r1", "region": "place2"},
-                          {
-                            "op": "eventually",
-                            "args": [
-                              {
-                                "op": "and",
-                                "args": [
-                                  {"op": "atom", "robot": "r1", "region": "home"},
-                                  {
-                                    "op": "eventually",
-                                    "args": [
-                                      {
-                                        "op": "and",
-                                        "args": [
-                                          {"op": "atom", "robot": "r1", "region": "place3"},
-                                          {
-                                            "op": "eventually",
-                                            "args": [
-                                              {"op": "atom", "robot": "r1", "region": "home"}
-                                            ]
-                                          }
-                                        ]
-                                      }
-                                    ]
-                                  }
-                                ]
-                              }
-                            ]
-                          }
-                        ]
-                      }
+                      {"op": "not", "args": [{"op": "atom", "robot": "r1", "region": "place2"}]},
+                      {"op": "not", "args": [{"op": "atom", "robot": "r1", "region": "place3"}]}
                     ]
-                  }
+                  },
+                  {"op": "atom", "robot": "r1", "region": "home"}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "always",
+        "args": [
+          {
+            "op": "implies",
+            "args": [
+              {"op": "atom", "robot": "r1", "region": "place2"},
+              {
+                "op": "until",
+                "args": [
+                  {
+                    "op": "and",
+                    "args": [
+                      {"op": "not", "args": [{"op": "atom", "robot": "r1", "region": "place1"}]},
+                      {"op": "not", "args": [{"op": "atom", "robot": "r1", "region": "place3"}]}
+                    ]
+                  },
+                  {"op": "atom", "robot": "r1", "region": "home"}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "always",
+        "args": [
+          {
+            "op": "implies",
+            "args": [
+              {"op": "atom", "robot": "r1", "region": "place3"},
+              {
+                "op": "until",
+                "args": [
+                  {
+                    "op": "and",
+                    "args": [
+                      {"op": "not", "args": [{"op": "atom", "robot": "r1", "region": "place1"}]},
+                      {"op": "not", "args": [{"op": "atom", "robot": "r1", "region": "place2"}]}
+                    ]
+                  },
+                  {"op": "atom", "robot": "r1", "region": "home"}
                 ]
               }
             ]
