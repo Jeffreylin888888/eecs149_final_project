@@ -3,31 +3,30 @@
 
 Loads a SatEX task JSON (default: cover_pick_place_task.json), renders the
 workspace regions, planned waypoints, LTL specification, and live pickup/drop
-operating modes in a 2D top-view browser UI, sends F/B/L/R/S/Z drive commands
-and P/D/C/Q/M/H robot-arm commands over UART, and reads 10 Hz (X, Y, Theta)
-odometry + arm status lines back from Lab16_Tach_UART.
+operating modes in a 2D top-view browser UI. A laptop-hosted TCP server sends
+F/B/L/R/S/Z drive and P/D/C/Q/M/H arm commands to a Raspberry Pi client, which
+forwards them over UART to Lab16_Tach_UART. A second TCP connection returns
+10 Hz (X, Y, Theta) odometry and arm status lines.
 
 Usage:
-  python3 hitl_sim.py                          # auto-detect /dev/cu.usbmodem*
-  python3 hitl_sim.py -p /dev/cu.usbmodemM43210051
+  python3 hitl_sim.py                          # TCP server on 127.0.0.1
+  python3 hitl_sim.py --tcp-host 0.0.0.0       # allow Raspberry Pi connections
   python3 hitl_sim.py -t reach_task.json       # run a specific task file
-  python3 hitl_sim.py --demo                   # offline HITL simulation
+  python3 hitl_sim.py --demo                   # offline simulation, no TCP
 """
 
 import argparse
-import glob
 import http.server
 import json
 import math
 import os
 import queue
 import re
-import select
+import socket
 import socketserver
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
 import time
 import webbrowser
@@ -306,7 +305,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="metric-val" id="val-steps" style="font-size:14px">0 / 0</div>
         </div>
         <div>
-          <div class="metric-label">Last UART Tx</div>
+          <div class="metric-label">Last Robot Tx</div>
           <div class="metric-val" id="val-tx" style="color:#f59e0b;font-size:14px">—</div>
         </div>
       </div>
@@ -346,7 +345,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <div class="card-title">UART Stream (<span id="val-cnt">0</span> msgs)</div>
+      <div class="card-title">Robot Telemetry (<span id="val-cnt">0</span> msgs)</div>
       <div class="log" id="uart-log">Waiting for telemetry...</div>
     </div>
   </aside>
@@ -419,9 +418,9 @@ function updateArmUI() {
   const mode = arm.mode || "IDLE";
   banner.className = `mode-banner mode-${mode}`;
   if (mode === "PICKING") {
-    banner.textContent = "PICKUP MODE (UART: P)";
+    banner.textContent = "PICKUP MODE (COMMAND: P)";
   } else if (mode === "DROPPING") {
-    banner.textContent = "DROP MODE (UART: D)";
+    banner.textContent = "DROP MODE (COMMAND: D)";
   } else if (mode === "HOLDING") {
     const src = arm.carried_from ? ` (${arm.carried_from.toUpperCase()})` : "";
     banner.textContent = `CARRYING OBJECT${src}`;
@@ -1099,8 +1098,9 @@ SPRITE_PATH = DEFAULT_SPRITE
 TASK_PATH = DEFAULT_TASK
 SATEX_BIN = DEFAULT_SATEX_BIN
 TASK_DATA = {}
-SERIAL_FD = None
-SERIAL_LOCK = threading.Lock()
+ROBOT_SERVER = None
+DEMO_MODE = False
+DEMO_LOCK = threading.Lock()
 POSE_LOCK = threading.Lock()
 LATEST_POSE = {"x": 0.0, "y": 0.0, "theta": 90.0}
 DEMO_CMD = "S"
@@ -1215,18 +1215,21 @@ def handle_uart_arm_line(line):
         ARM_DONE_EVENT.set()
 
 
-def send_uart_cmd(cmd_char, status=None, publish_status=True):
+def send_robot_cmd(cmd_char, status=None, publish_status=True):
+    """Send one command through TCP, or to the built-in simulation in demo mode."""
     global DEMO_CMD
     cmd_char = cmd_char.upper()[:1]
-    with SERIAL_LOCK:
-        if SERIAL_FD is not None:
-            os.write(SERIAL_FD, cmd_char.encode("ascii"))
-        else:
+    if DEMO_MODE:
+        with DEMO_LOCK:
             if cmd_char in ("P", "D", "C", "Q", "M", "H"):
                 DEMO_CMD = "S"
                 DEMO_ARM_CMD_QUEUE.put(cmd_char)
             else:
                 DEMO_CMD = cmd_char
+    elif ROBOT_SERVER is not None:
+        ROBOT_SERVER.send_command(cmd_char)
+    else:
+        raise RuntimeError("Robot TCP server is not running")
     if publish_status:
         stat = status if status is not None else ("MANUAL" if REACH_STOP_EVENT.is_set() else "EXECUTING")
         BROADCASTER.publish({"type": "task_status", "status": stat, "tx": cmd_char})
@@ -1560,7 +1563,7 @@ def _sleep_interruptible(seconds):
 
 def _execute_arm_action(cmd_char, expected_result, status_label, timeout_s=12.0):
     global ARM_LAST_RESULT
-    send_uart_cmd("S", status=status_label, publish_status=False)
+    send_robot_cmd("S", status=status_label, publish_status=False)
     if not _sleep_interruptible(0.2):
         return False, "STOPPED"
 
@@ -1569,7 +1572,7 @@ def _execute_arm_action(cmd_char, expected_result, status_label, timeout_s=12.0)
         ARM_LAST_RESULT = None
 
     BROADCASTER.publish({"type": "task_status", "status": status_label, "tx": cmd_char})
-    send_uart_cmd(cmd_char, publish_status=False)
+    send_robot_cmd(cmd_char, publish_status=False)
 
     deadline = time.monotonic() + timeout_s
     while not REACH_STOP_EVENT.is_set():
@@ -1671,12 +1674,12 @@ def _apply_pid_pulse(cmd, duty, status_label, period_s=WaypointPIDController.CON
     pct = int(round(duty * 100.0))
     tx_label = f"{cmd} {pct}%"
     if duty <= 0.05 or cmd == "S":
-        send_uart_cmd("S", publish_status=False)
+        send_robot_cmd("S", publish_status=False)
         BROADCASTER.publish({"type": "task_status", "status": status_label, "tx": "S"})
         _sleep_interruptible(period_s)
         return
 
-    send_uart_cmd(cmd, publish_status=False)
+    send_robot_cmd(cmd, publish_status=False)
     BROADCASTER.publish({"type": "task_status", "status": status_label, "tx": tx_label})
 
     if duty >= WaypointPIDController.FULL_DUTY_FRAC:
@@ -1687,7 +1690,7 @@ def _apply_pid_pulse(cmd, duty, status_label, period_s=WaypointPIDController.CON
     off_time = period_s - on_time
     if not _sleep_interruptible(on_time):
         return
-    send_uart_cmd("S", publish_status=False)
+    send_robot_cmd("S", publish_status=False)
     _sleep_interruptible(off_time)
 
 
@@ -1705,7 +1708,7 @@ def _run_single_goal_loop(task_data, start_x, start_y):
             th = LATEST_POSE["theta"]
 
         if in_goal(x, y, task_data):
-            send_uart_cmd("S", publish_status=False)
+            send_robot_cmd("S", publish_status=False)
             BROADCASTER.publish({"type": "task_status", "status": "GOAL REACHED ✓", "tx": "S"})
             return
 
@@ -1727,7 +1730,7 @@ def _run_single_goal_loop(task_data, start_x, start_y):
                 pid.reset()
                 continue
             else:
-                send_uart_cmd("S", publish_status=False)
+                send_robot_cmd("S", publish_status=False)
                 BROADCASTER.publish({"type": "task_status", "status": "GOAL REACHED ✓", "tx": "S"})
                 return
 
@@ -1739,7 +1742,7 @@ def _run_single_goal_loop(task_data, start_x, start_y):
         step_label = f"WP {min(wp_idx, len(waypoints) - 1)}/{max(1, len(waypoints) - 1)}"
         _apply_pid_pulse(cmd, duty, f"PID ({step_label})")
 
-    send_uart_cmd("S", publish_status=False)
+    send_robot_cmd("S", publish_status=False)
     BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
 
 
@@ -1773,7 +1776,7 @@ def _run_cover_pick_place_loop(task_data):
                 reg = step["region"]
                 ok, res = _execute_arm_action("P", "PICK DONE", f"PICKUP MODE — {reg.upper()}")
                 if not ok:
-                    send_uart_cmd("S", publish_status=False)
+                    send_robot_cmd("S", publish_status=False)
                     if res != "STOPPED":
                         BROADCASTER.publish({"type": "task_status", "status": f"ARM ERR: {res}", "tx": "S"})
                     else:
@@ -1796,7 +1799,7 @@ def _run_cover_pick_place_loop(task_data):
                     total = max(1, ARM_STATE["total_items"])
                 ok, res = _execute_arm_action("D", "PLACE DONE", f"DROP MODE — HOME (#{deliv_num}/{total})")
                 if not ok:
-                    send_uart_cmd("S", publish_status=False)
+                    send_robot_cmd("S", publish_status=False)
                     if res != "STOPPED":
                         BROADCASTER.publish({"type": "task_status", "status": f"ARM ERR: {res}", "tx": "S"})
                     else:
@@ -1830,7 +1833,7 @@ def _run_cover_pick_place_loop(task_data):
         label = step.get("label", f"Step {step_idx}")
         _apply_pid_pulse(cmd, duty, f"PID → {label}")
 
-    send_uart_cmd("S", publish_status=False)
+    send_robot_cmd("S", publish_status=False)
     if REACH_STOP_EVENT.is_set():
         BROADCASTER.publish({"type": "task_status", "status": "STOPPED", "tx": "S"})
         return
@@ -1863,14 +1866,18 @@ def reach_controller_loop():
             BROADCASTER.publish({"type": "task_update", "task": TASK_DATA})
     except Exception as exc:
         BROADCASTER.publish({"type": "task_status", "status": f"PLAN ERR: {exc}", "tx": "S"})
-        send_uart_cmd("S", publish_status=False)
+        send_robot_cmd("S", publish_status=False)
         return
 
-    is_cover = any(s.get("action") in ("pickup", "drop") for s in TASK_DATA.get("stages", []))
-    if is_cover:
-        _run_cover_pick_place_loop(TASK_DATA)
-    else:
-        _run_single_goal_loop(TASK_DATA, start_x, start_y)
+    try:
+        is_cover = any(s.get("action") in ("pickup", "drop") for s in TASK_DATA.get("stages", []))
+        if is_cover:
+            _run_cover_pick_place_loop(TASK_DATA)
+        else:
+            _run_single_goal_loop(TASK_DATA, start_x, start_y)
+    except (OSError, RuntimeError) as exc:
+        REACH_STOP_EVENT.set()
+        BROADCASTER.publish({"type": "task_status", "status": f"TCP ERR: {exc}", "tx": "S"})
 
 
 def start_reach_task():
@@ -1886,7 +1893,7 @@ def stop_reach_task():
     REACH_STOP_EVENT.set()
     if REACH_THREAD is not None and REACH_THREAD.is_alive():
         REACH_THREAD.join(timeout=0.5)
-    send_uart_cmd("S")
+    send_robot_cmd("S")
 
 
 class HitlHandler(http.server.BaseHTTPRequestHandler):
@@ -1951,6 +1958,17 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        try:
+            self._do_POST()
+        except (OSError, RuntimeError, ValueError) as exc:
+            body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def _do_POST(self):
         if self.path == "/control":
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -1985,7 +2003,7 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
                 stop_reach_task()
             elif action == "set_pose":
                 global DEMO_OVERRIDE_POSE
-                with SERIAL_LOCK:
+                with DEMO_LOCK:
                     DEMO_OVERRIDE_POSE = (
                         float(body.get("x", 0.0)),
                         float(body.get("y", 0.0)),
@@ -1997,7 +2015,7 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
                     LATEST_POSE["theta"] = DEMO_OVERRIDE_POSE[2]
             elif cmd:
                 REACH_STOP_EVENT.set()
-                send_uart_cmd(str(cmd))
+                send_robot_cmd(str(cmd))
 
             resp = b'{"ok":true}'
             self.send_response(200)
@@ -2014,72 +2032,211 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-def configure_serial(fd, baud):
-    baud_const = getattr(termios, f"B{baud}")
-    attrs = termios.tcgetattr(fd)
-    attrs[0] &= ~(
-        termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP
-        | termios.INLCR | termios.IGNCR | termios.ICRNL | termios.IXON
-    )
-    attrs[1] &= ~termios.OPOST
-    attrs[2] &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.CRTSCTS)
-    attrs[2] |= termios.CS8 | termios.CLOCAL | termios.CREAD
-    attrs[3] &= ~(
-        termios.ECHO | termios.ECHONL | termios.ICANON | termios.ISIG | termios.IEXTEN
-    )
-    attrs[4] = baud_const
-    attrs[5] = baud_const
-    attrs[6][termios.VMIN] = 0
-    attrs[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+def handle_telemetry_line(line):
+    """Apply one newline-delimited UART line received from the Pi TCP client."""
+    line = line.strip()
+    m = ODOM_RE.search(line)
+    if m:
+        x = float(m.group(1))
+        y = float(m.group(2))
+        th = float(m.group(3))
+        with POSE_LOCK:
+            LATEST_POSE["x"] = x
+            LATEST_POSE["y"] = y
+            LATEST_POSE["theta"] = th
+        BROADCASTER.publish({
+            "type": "pose",
+            "x": x,
+            "y": y,
+            "theta": th,
+            "left": int(m.group(4)) if m.group(4) else 0,
+            "right": int(m.group(5)) if m.group(5) else 0,
+            "raw": line,
+        })
+    elif line:
+        handle_uart_arm_line(line)
 
 
-def serial_reader_loop(port, baud):
-    global SERIAL_FD
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    configure_serial(fd, baud)
-    termios.tcflush(fd, termios.TCIOFLUSH)
-    with SERIAL_LOCK:
-        SERIAL_FD = fd
-    BROADCASTER.publish({"type": "status", "text": f"Connected: {os.path.basename(port)}"})
+class RobotTCPServer:
+    """Laptop command/telemetry servers for two independent Pi client sockets."""
 
-    buf = b""
-    try:
-        while True:
-            rlist, _, _ = select.select([fd], [], [], 0.25)
-            if not rlist:
+    VALID_COMMANDS = frozenset("FBLRSZPDCQMH")
+
+    def __init__(self, host, command_port, telemetry_port, on_telemetry, on_status):
+        self.host = host
+        self.command_port = command_port
+        self.telemetry_port = telemetry_port
+        self.on_telemetry = on_telemetry
+        self.on_status = on_status
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._command_client = None
+        self._telemetry_client = None
+        self._command_peer = None
+        self._telemetry_peer = None
+        self._command_listener = None
+        self._telemetry_listener = None
+        self._threads = []
+
+    @staticmethod
+    def _listener(host, port):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((host, port))
+        listener.listen(1)
+        listener.settimeout(0.5)
+        return listener
+
+    def start(self):
+        self._command_listener = self._listener(self.host, self.command_port)
+        try:
+            self._telemetry_listener = self._listener(self.host, self.telemetry_port)
+        except Exception:
+            self._command_listener.close()
+            raise
+        self.command_port = self._command_listener.getsockname()[1]
+        self.telemetry_port = self._telemetry_listener.getsockname()[1]
+        for target, listener in (
+            (self._command_loop, self._command_listener),
+            (self._telemetry_loop, self._telemetry_listener),
+        ):
+            thread = threading.Thread(target=target, args=(listener,), daemon=True)
+            thread.start()
+            self._threads.append(thread)
+        self._publish_status()
+        return self
+
+    def _publish_status(self):
+        command = self._command_peer or "waiting"
+        telemetry = self._telemetry_peer or "waiting"
+        self.on_status(
+            f"TCP {self.host}:{self.command_port}/{self.telemetry_port} — "
+            f"commands: {command}; telemetry: {telemetry}"
+        )
+
+    @staticmethod
+    def _peer(address):
+        return f"{address[0]}:{address[1]}"
+
+    @staticmethod
+    def _close(sock):
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def send_command(self, command):
+        command = str(command).upper()[:1]
+        if command not in self.VALID_COMMANDS:
+            raise ValueError(f"Unsupported robot command: {command!r}")
+        with self._lock:
+            client = self._command_client
+            if client is None:
+                raise RuntimeError("Raspberry Pi command client is not connected")
+            try:
+                # The firmware protocol uses raw characters, not newline commands.
+                client.sendall(command.encode("ascii"))
+            except OSError:
+                if self._command_client is client:
+                    self._command_client = None
+                    self._command_peer = None
+                self._close(client)
+                self._publish_status()
+                raise
+
+    def _command_loop(self, listener):
+        while not self._stop.is_set():
+            try:
+                client, address = listener.accept()
+            except socket.timeout:
                 continue
-            chunk = os.read(fd, 1024)
-            if not chunk:
+            except OSError:
+                break
+            client.settimeout(0.5)
+            with self._lock:
+                self._command_client = client
+                self._command_peer = self._peer(address)
+            self._publish_status()
+            try:
+                while not self._stop.is_set():
+                    try:
+                        data = client.recv(1024)
+                    except socket.timeout:
+                        continue
+                    if not data:
+                        break
+                    # This connection is laptop -> Pi only; telemetry uses the other port.
+            except OSError:
+                pass
+            finally:
+                with self._lock:
+                    if self._command_client is client:
+                        self._command_client = None
+                        self._command_peer = None
+                self._close(client)
+                self._publish_status()
+
+    def _telemetry_loop(self, listener):
+        while not self._stop.is_set():
+            try:
+                client, address = listener.accept()
+            except socket.timeout:
                 continue
-            buf += chunk
-            while b"\n" in buf:
-                line_bytes, buf = buf.split(b"\n", 1)
-                line = line_bytes.decode("ascii", errors="replace").strip()
-                m = ODOM_RE.search(line)
-                if m:
-                    x = float(m.group(1))
-                    y = float(m.group(2))
-                    th = float(m.group(3))
-                    with POSE_LOCK:
-                        LATEST_POSE["x"] = x
-                        LATEST_POSE["y"] = y
-                        LATEST_POSE["theta"] = th
-                    BROADCASTER.publish({
-                        "type": "pose",
-                        "x": x,
-                        "y": y,
-                        "theta": th,
-                        "left": int(m.group(4)) if m.group(4) else 0,
-                        "right": int(m.group(5)) if m.group(5) else 0,
-                        "raw": line,
-                    })
-                elif line:
-                    handle_uart_arm_line(line)
-    finally:
-        with SERIAL_LOCK:
-            SERIAL_FD = None
-        os.close(fd)
+            except OSError:
+                break
+            client.settimeout(0.5)
+            with self._lock:
+                self._telemetry_client = client
+                self._telemetry_peer = self._peer(address)
+            self._publish_status()
+            buffer = b""
+            try:
+                while not self._stop.is_set():
+                    try:
+                        chunk = client.recv(4096)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    if len(buffer) > 65536:
+                        raise ValueError("Telemetry line exceeded 64 KiB")
+                    while True:
+                        endings = [
+                            index for index in (buffer.find(b"\r"), buffer.find(b"\n"))
+                            if index >= 0
+                        ]
+                        if not endings:
+                            break
+                        index = min(endings)
+                        raw, buffer = buffer[:index], buffer[index + 1:]
+                        line = raw.decode("ascii", errors="replace").strip()
+                        if line:
+                            self.on_telemetry(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                with self._lock:
+                    if self._telemetry_client is client:
+                        self._telemetry_client = None
+                        self._telemetry_peer = None
+                self._close(client)
+                self._publish_status()
+
+    def close(self):
+        self._stop.set()
+        for sock in (
+            self._command_listener, self._telemetry_listener,
+            self._command_client, self._telemetry_client,
+        ):
+            self._close(sock)
+        for thread in self._threads:
+            thread.join(timeout=1.0)
 
 
 def demo_loop():
@@ -2096,7 +2253,7 @@ def demo_loop():
     pub_div = 0
 
     while True:
-        with SERIAL_LOCK:
+        with DEMO_LOCK:
             if DEMO_OVERRIDE_POSE is not None:
                 x, y, th = DEMO_OVERRIDE_POSE
                 DEMO_OVERRIDE_POSE = None
@@ -2229,20 +2386,16 @@ def demo_loop():
         time.sleep(0.02)
 
 
-def find_default_port():
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
-    return ports[0] if ports else None
-
-
 def main():
-    global TASK_DATA, TASK_PATH, SATEX_BIN
+    global TASK_DATA, TASK_PATH, SATEX_BIN, ROBOT_SERVER, DEMO_MODE
     parser = argparse.ArgumentParser(description="TI-RSLK HITL LTL Cover Pick & Place Simulator")
-    parser.add_argument("-p", "--port", default=None, help="Serial port (default: auto-detect /dev/cu.usbmodem*)")
-    parser.add_argument("-b", "--baud", type=int, default=115200, help="Baud rate (default: 115200)")
+    parser.add_argument("--tcp-host", default="127.0.0.1", help="TCP bind address; use 0.0.0.0 for a Raspberry Pi (default: 127.0.0.1)")
+    parser.add_argument("--command-port", type=int, default=5000, help="Laptop-to-Pi command TCP port (default: 5000)")
+    parser.add_argument("--telemetry-port", type=int, default=5001, help="Pi-to-laptop telemetry TCP port (default: 5001)")
     parser.add_argument("-t", "--task", default=DEFAULT_TASK, help="Path to SatEX Problem JSON file")
     parser.add_argument("--satex-bin", default=DEFAULT_SATEX_BIN, help="Path to satex CLI binary")
     parser.add_argument("--port-http", type=int, default=8765, help="Local HTTP server port (default: 8765)")
-    parser.add_argument("--demo", action="store_true", help="Run simulated robot without hardware")
+    parser.add_argument("--demo", action="store_true", help="Run built-in simulation without hardware or TCP")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     args = parser.parse_args()
 
@@ -2264,16 +2417,21 @@ def main():
         }
     reset_arm_state_for_task(TASK_DATA)
 
-    if args.demo:
-        t = threading.Thread(target=demo_loop, daemon=True)
+    DEMO_MODE = args.demo
+    if DEMO_MODE:
+        threading.Thread(target=demo_loop, daemon=True).start()
     else:
-        serial_port = args.port or find_default_port()
-        if not serial_port:
-            print("No /dev/cu.usbmodem* port found. Pass -p <port> or run with --demo.")
-            sys.exit(1)
-        print(f"Listening on {serial_port} at {args.baud} baud...")
-        t = threading.Thread(target=serial_reader_loop, args=(serial_port, args.baud), daemon=True)
-    t.start()
+        ROBOT_SERVER = RobotTCPServer(
+            args.tcp_host,
+            args.command_port,
+            args.telemetry_port,
+            handle_telemetry_line,
+            lambda text: BROADCASTER.publish({"type": "status", "text": text}),
+        ).start()
+        print(
+            f"Robot TCP server: {args.tcp_host}:{ROBOT_SERVER.command_port} (commands), "
+            f"{args.tcp_host}:{ROBOT_SERVER.telemetry_port} (telemetry)"
+        )
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port_http), HitlHandler)
     url = f"http://127.0.0.1:{args.port_http}"
@@ -2285,8 +2443,14 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down.")
-        stop_reach_task()
-        server.shutdown()
+    finally:
+        try:
+            stop_reach_task()
+        except (OSError, RuntimeError):
+            pass  # The Pi client also stops the robot when TCP disconnects.
+        if ROBOT_SERVER is not None:
+            ROBOT_SERVER.close()
+        server.server_close()
 
 
 if __name__ == "__main__":

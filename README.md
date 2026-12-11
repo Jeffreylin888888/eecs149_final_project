@@ -36,24 +36,46 @@ This product includes software developed by Cyber-Physical & Systems Lab at UCLA
 
 ## HITL LTL Reach / Reach-Avoid / Cover Pick-and-Place Visualizer
 
-Hardware-in-the-loop (HITL) 2D top-view simulator (`hitl_sim.py`) connecting the SatEX LTL planner to the TI-RSLK MAX over 10 Hz UART, supporting both wheel drive (`F/B/L/R/S/Z`) and robot-arm pick/place (`P/D/C/Q/M/H`) via unified `Lab16_Tach_UART` firmware:
+The HITL 2D visualizer (`hitl_sim.py`) connects the SatEX LTL planner to the TI-RSLK MAX through **Laptop → TCP → Raspberry Pi → UART → TI-RSLK**. It supports wheel drive (`F/B/L/R/S/Z`) and robot-arm pick/place (`P/D/C/Q/M/H`) via the unified `Lab16_Tach_UART` firmware. The laptop hosts separate TCP servers for commands (port 5000) and 10 Hz telemetry (port 5001); the standalone `tools/rslk_tcp_client.py` connects to both.
 
-- **Files:** `hitl_sim.py`, `cover_pick_place_task.json` (`F(place1 & F(home)) & F(place2 & F(home)) & F(place3 & F(home))` with one-at-a-time return-to-home constraints), `reach_task.json` (`F (r1 in goal)`), `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`), and `rslk_top_view.png`.
-- **1. Flash the unified MSP432 firmware** (from `/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00`):
-  ```sh
-  /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \
-    -c Lab16_Tach_UART/targetConfigs/MSP432P401R.ccxml \
-    -f Lab16_Tach_UART/Debug/Lab16_Tach_UART.out -r
-  ```
-- **2. Start the visualizer & UART controller:**
-  ```sh
-  # Live robot over USB (auto-detects /dev/cu.usbmodem*, or pass -p /dev/cu.usbmodemM43210051)
-  python3 hitl_sim.py
+Task files are `cover_pick_place_task.json` (`F(place1 & F(home)) & F(place2 & F(home)) & F(place3 & F(home))` with one-at-a-time return-to-home constraints), `reach_task.json` (`F (r1 in goal)`), and `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`).
 
-  # Offline demo mode (no hardware required)
-  python3 hitl_sim.py --demo
-  ```
-- **3. Run a task:** Open `http://127.0.0.1:8765`, choose **Cover Pick & Place (3 Places)**, **Simple Reach**, or **Reach-Avoid** in the dropdown, and click **Run LTL Task**. SatEX synthesizes waypoints from the robot's current `(X, Y)` and streams `F/B/L/R/S` over UART; at each pickup zone and Home Base, the controller pauses and sends `P` (Pickup) or `D` (Drop), displaying Pickup Mode / Carrying / Drop Mode via status banners, pulsing canvas rings, and object checklists without rendering the arm itself.
+### Simulate the complete TCP path on one computer
+
+No hardware or pyserial is needed. Start the laptop server in the first terminal:
+
+```sh
+python3 hitl_sim.py
+```
+
+Start the simulated RSLK client in a second terminal:
+
+```sh
+python3 tools/rslk_tcp_client.py --demo
+```
+
+Open `http://127.0.0.1:8765`. Commands and simulated odometry/arm responses now travel through the real TCP server/client path. The original `python3 hitl_sim.py --demo` remains available as a self-contained demo that bypasses TCP.
+
+### Run on the Raspberry Pi
+
+1. Flash the unified MSP432 firmware as before, and connect the TI UART to the Pi (normally `/dev/ttyACM0`).
+2. On the laptop, allow LAN connections and start the server:
+   ```sh
+   python3 hitl_sim.py --tcp-host 0.0.0.0
+   ```
+3. Copy the standalone client to the Pi and install its serial dependency there:
+   ```sh
+   scp tools/rslk_tcp_client.py pi@raspberrypi.local:/home/pi/
+   ssh pi@raspberrypi.local 'sudo apt update && sudo apt install -y python3-serial'
+   ```
+4. On the Pi, replace `LAPTOP_IP` with the laptop's LAN address and run:
+   ```sh
+   python3 /home/pi/rslk_tcp_client.py --host LAPTOP_IP --port /dev/ttyACM0
+   ```
+
+Use the same `--command-port` and `--telemetry-port` values on both sides if changing the defaults. Both connections reconnect automatically, and the Pi sends `S` over UART whenever the command connection drops. Use a trusted LAN and allow TCP ports 5000/5001 through the laptop firewall; the bridge protocol has no authentication. See [TCP bridge details](docs/TCP_BRIDGE.md).
+
+Open `http://127.0.0.1:8765`, choose **Cover Pick & Place (3 Places)**, **Simple Reach**, or **Reach-Avoid**, and click **Run LTL Task**. SatEX synthesizes waypoints from the robot's current `(X, Y)` and streams `F/B/L/R/S`; at each pickup zone and Home Base, the controller pauses and sends `P` (Pickup) or `D` (Drop), displaying Pickup Mode / Carrying / Drop Mode via status banners, pulsing canvas rings, and object checklists without rendering the arm itself.
 
 ## Keyboard teleoperation
 
