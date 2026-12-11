@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "name": "simple-reach",
+  "workspace": {
+    "regions": [
+      {
+        "name": "start",
+        "A": [
+          [
+            -1.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0
+          ],
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ]
+        ],
+        "b": [
+          0.0,
+          0.0,
+          2.0,
+          2.0
+        ]
+      },
+      {
+        "name": "goal",
+        "A": [
+          [
+            -1.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0
+          ],
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ]
+        ],
+        "b": [
+          -2.0,
+          0.0,
+          4.0,
+          2.0
+        ]
+      }
+    ],
+    "adjacency": {
+      "start": [
+        "start",
+        "goal"
+      ],
+      "goal": [
+        "goal",
+        "start"
+      ]
+    },
+    "obstacles": []
+  },
+  "robots": [
+    {
+      "name": "r1",
+      "dynamics": {
+        "A": [
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ]
+        ],
+        "B": [
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ]
+        ],
+        "position_indices": [
+          0,
+          1
+        ],
+        "state_lower": [
+          -100.0,
+          -100.0
+        ],
+        "state_upper": [
+          100.0,
+          100.0
+        ],
+        "input_lower": [
+          -1.0,
+          -1.0
+        ],
+        "input_upper": [
+          1.0,
+          1.0
+        ]
+      },
+      "initial_state": [
+        1.0,
+        1.0
+      ]
+    }
+  ],
+  "specification": {
+    "op": "eventually",
+    "args": [
+      {
+        "op": "atom",
+        "robot": "r1",
+        "region": "goal"
+      }
+    ]
+  },
+  "separation": 0.0
+}

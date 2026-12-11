@@ -1,0 +1,43 @@
+{
+  "problem": "simple-reach",
+  "constants": {
+    "N": 360,
+    "C_odo": 219910,
+    "W_odo": 140000,
+    "odo_per_m": 1000000,
+    "theta_per_rev": 16384,
+    "xy_tolerance": 10000,
+    "theta_tolerance": 45
+  },
+  "power": {
+    "fast": 4000,
+    "slow": 2000,
+    "measured_speed_mps": 0.2
+  },
+  "commands": [
+    {
+      "type": "init",
+      "x_odo": 1000000,
+      "y_odo": 1000000,
+      "theta": 0
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 2010000,
+      "goal_m": 2.01,
+      "distance_odo": 1010000,
+      "wheel_ticks": 1653
+    },
+    {
+      "type": "stop"
+    }
+  ],
+  "estimated_total_ticks": 3306,
+  "estimated_total_seconds": 5.0,
+  "notes": [
+    "Final goal shifted 1 cm into the travel direction so the 1 cm XYTOLERANCE stop window stays inside the target region.",
+    "Plan velocity 1.00 m/s exceeds the assumed robot speed 0.2 m/s: waypoint geometry is preserved, the plan's sampling timing is not (execution is distance-terminated, not clock-driven).",
+    "The RSLK is nonholonomic: non-axis-aligned plan segments execute as L-shaped turn-drive-turn paths between the same waypoints.",
+    "Odometry goal-seeking is open-loop PWM terminated by encoder odometry: wheel slip and drift are unmodeled; stops land within 1 cm / 1 deg tolerances."
+  ]
+}

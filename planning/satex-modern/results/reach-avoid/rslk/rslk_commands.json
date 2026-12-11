@@ -1,0 +1,186 @@
+{
+  "problem": "reach-avoid",
+  "constants": {
+    "N": 360,
+    "C_odo": 219910,
+    "W_odo": 140000,
+    "odo_per_m": 1000000,
+    "theta_per_rev": 16384,
+    "xy_tolerance": 10000,
+    "theta_tolerance": 45
+  },
+  "power": {
+    "fast": 4000,
+    "slow": 2000,
+    "measured_speed_mps": 0.2
+  },
+  "commands": [
+    {
+      "type": "init",
+      "x_odo": 1000000,
+      "y_odo": 1000000,
+      "theta": 4096
+    },
+    {
+      "type": "forward_y",
+      "goal_odo": 1257143,
+      "goal_m": 1.2571,
+      "distance_odo": 257143,
+      "wheel_ticks": 421
+    },
+    {
+      "type": "turn",
+      "target_theta": -8192,
+      "left_units": 4096,
+      "left_degrees": 90.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 360
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 500000,
+      "goal_m": 0.5,
+      "distance_odo": 500000,
+      "wheel_ticks": 819
+    },
+    {
+      "type": "turn",
+      "target_theta": 4096,
+      "left_units": 12288,
+      "left_degrees": 270.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 1080
+    },
+    {
+      "type": "forward_y",
+      "goal_odo": 1771429,
+      "goal_m": 1.7714,
+      "distance_odo": 514286,
+      "wheel_ticks": 842
+    },
+    {
+      "type": "turn",
+      "target_theta": -8192,
+      "left_units": 4096,
+      "left_degrees": 90.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 360
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 0,
+      "goal_m": 0.0,
+      "distance_odo": 500000,
+      "wheel_ticks": 819
+    },
+    {
+      "type": "turn",
+      "target_theta": 4096,
+      "left_units": 12288,
+      "left_degrees": 270.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 1080
+    },
+    {
+      "type": "forward_y",
+      "goal_odo": 2285714,
+      "goal_m": 2.2857,
+      "distance_odo": 514285,
+      "wheel_ticks": 842
+    },
+    {
+      "type": "turn",
+      "target_theta": 0,
+      "left_units": 12288,
+      "left_degrees": 270.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 1080
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 500000,
+      "goal_m": 0.5,
+      "distance_odo": 500000,
+      "wheel_ticks": 819
+    },
+    {
+      "type": "turn",
+      "target_theta": 4096,
+      "left_units": 4096,
+      "left_degrees": 90.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 360
+    },
+    {
+      "type": "forward_y",
+      "goal_odo": 2800000,
+      "goal_m": 2.8,
+      "distance_odo": 514286,
+      "wheel_ticks": 842
+    },
+    {
+      "type": "turn",
+      "target_theta": 0,
+      "left_units": 12288,
+      "left_degrees": 270.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 1080
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 2000000,
+      "goal_m": 2.0,
+      "distance_odo": 1500000,
+      "wheel_ticks": 2456
+    },
+    {
+      "type": "turn",
+      "target_theta": 4096,
+      "left_units": 4096,
+      "left_degrees": 90.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 360
+    },
+    {
+      "type": "forward_y",
+      "goal_odo": 3057143,
+      "goal_m": 3.0571,
+      "distance_odo": 257143,
+      "wheel_ticks": 421
+    },
+    {
+      "type": "turn",
+      "target_theta": 0,
+      "left_units": 12288,
+      "left_degrees": 270.0,
+      "left_wheel_ticks": 0,
+      "right_wheel_ticks": 1080
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 3500000,
+      "goal_m": 3.5,
+      "distance_odo": 1500000,
+      "wheel_ticks": 2456
+    },
+    {
+      "type": "forward_x",
+      "goal_odo": 4010000,
+      "goal_m": 4.01,
+      "distance_odo": 510000,
+      "wheel_ticks": 835
+    },
+    {
+      "type": "stop"
+    }
+  ],
+  "estimated_total_ticks": 29984,
+  "estimated_total_seconds": 77.1,
+  "notes": [
+    "Final goal shifted 1 cm into the travel direction so the 1 cm XYTOLERANCE stop window stays inside the target region.",
+    "Plan velocity 1.00 m/s exceeds the assumed robot speed 0.2 m/s: waypoint geometry is preserved, the plan's sampling timing is not (execution is distance-terminated, not clock-driven).",
+    "Plan has a terminal-state mask (e.g. zero final velocity); the Odometry stack only stops the motors, it does not servo velocity to zero.",
+    "The RSLK is nonholonomic: non-axis-aligned plan segments execute as L-shaped turn-drive-turn paths between the same waypoints.",
+    "Odometry goal-seeking is open-loop PWM terminated by encoder odometry: wheel slip and drift are unmodeled; stops land within 1 cm / 1 deg tolerances."
+  ]
+}
