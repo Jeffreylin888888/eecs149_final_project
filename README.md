@@ -38,6 +38,62 @@ This product includes software developed by Cyber-Physical & Systems Lab at UCLA
 
 The HITL 2D visualizer (`hitl_sim.py`) connects the SatEX LTL planner to the TI-RSLK MAX through **Laptop → TCP → Raspberry Pi → UART → TI-RSLK**. It supports wheel drive (`F/B/L/R/S/Z`) and robot-arm pick/place (`P/D/C/Q/M/H`) via the unified `Lab16_Tach_UART` firmware. The laptop hosts separate TCP servers for commands (port 5000) and 10 Hz telemetry (port 5001); the standalone `tools/rslk_tcp_client.py` connects to both.
 
+### RGB cubes and four recipient tags in this same HITL simulator
+
+This mode extends the original `hitl_sim.py` from `codex/ltl-motion-planner`.
+It retains the original browser canvas, TI-RSLK sprite, 2 m arena, pickup
+locations, 50 Hz demo physics, waypoint PID, 10 Hz odometry, and mock UART arm.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[vision]' -e planning/satex-modern
+.venv/bin/python hitl_sim.py --demo --vision-delivery --seed 149 \
+  --satex-bin .venv/bin/satex
+```
+
+Requires Python 3.11+ for SatEX. Open `http://127.0.0.1:8765` and click
+**Run LTL Task**. If that port is occupied, add `--port-http 8766`.
+The original task modes remain in the dropdown. Select
+**RGB Cubes + 4 ArUco Drop Zones** to generate a fresh random layout;
+omit `--seed` at startup for another random layout.
+
+Red, green and blue cubes occupy the original three pickup locations. Four
+upright DICT_4X4_50 markers (IDs 0–3) have randomized positions and orientations
+in the recipient half of the arena. Each has a 100 mm square in front of it.
+The three available cubes go to Persons 1–3; Person 4's square remains available.
+Run again resets the cubes for another offline demonstration.
+
+SatEX solves a reach task for each staging point; the existing PID drives
+the resulting waypoints. Near a cube, the actual RGB/face-corner detector runs
+on a rendered onboard-camera image. Calibrated geometry and visual feedback
+align the base/gripper with a face, then permit the original `P` command.
+Near a recipient, the actual ArUco decoder and pose estimator align the base
+toward the correct tag. `D` requires a settled base and the whole cube footprint
+inside its square with a 5 mm margin. The sidebar displays the detector image;
+the arena shows cube orientation, parallel gripper jaws, and recipient squares.
+The mission order is red → ID0, green → ID1, blue → ID2; SatEX solves each
+navigation leg rather than synthesizing this entire pickup/drop ordering.
+
+**Simulation fixtures:** 45 mm cubes, 200 mm gripper reach, 111 mm conservative
+base radius, 150 mm tags with centers 90 mm high, zones centered 140 mm in
+front of tags, and the camera calibration documented below. This remains the
+original kinematic/mock-arm simulation, not contact physics. Camera/arm
+calibration, carried-arm occlusion, and collision avoidance around other cubes
+or tag boards need further work before hardware use. This mode requires
+`--demo` and never sends commands to a physical robot.
+
+Repeat the complete real-time backend check (normally 4–6 minutes):
+
+```sh
+.venv/bin/python perception/tests/test_hitl_vision.py
+.venv/bin/python tools/check_hitl_vision.py --seed 149 \
+  --satex-bin .venv/bin/satex --output work/hitl-vision/results.json
+```
+
+The integration check runs the same `demo_loop`, SatEX calls, vision gates,
+and mock arm as the browser, saving measured pickup/drop errors and completion
+state. It does not substitute a second robot model or teleport the base.
+
 Task files are `cover_pick_place_task.json` (`F(place1 & F(home)) & F(place2 & F(home)) & F(place3 & F(home))` with one-at-a-time return-to-home constraints), `reach_task.json` (`F (r1 in goal)`), and `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`).
 
 ### Simulate the complete TCP path on one computer
@@ -144,9 +200,10 @@ The [saahu27/TI-RSLK reference snapshot](reference/ti-rslk-saahu27/UPSTREAM.md) 
 
 Open the [import guide](reference/ti-rslk-saahu27/UPSTREAM.md) for CCS setup, licensing, and the exact import scope. These are upstream reference projects; the active firmware remains under `firmware/msp432/`. The original selected references remain under `reference/tirslk/`.
 
-## Camera-based cube alignment in the existing simulator
+## Supplemental grid-simulator vision regression demo
 
-Accelerated replay of the actual simulator output:
+This earlier CLI regression demo uses `eecs149_robot.RobotSimulator`, separate
+from the original HITL browser above. Its accelerated replay:
 
 ![RGB cube alignment and gated pickup](docs/vision-pickup.gif)
 

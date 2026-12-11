@@ -314,6 +314,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-title">LTL Task &amp; Drive Control</div>
       <select id="sel-task" style="width:100%;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:#1e293b;color:#f1f5f9;border:1px solid #334155;font-size:12px;">
+        <option value="vision-delivery">RGB Cubes + 4 ArUco Drop Zones</option>
         <option value="cover-pick-place">Cover Pick &amp; Place (Order-Free, 3 Places)</option>
         <option value="reach">Simple Reach — F (r1 in goal)</option>
         <option value="reach-avoid">Reach-Avoid — F (goal) &amp; G !(obstacle)</option>
@@ -332,6 +333,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
 
+    <div class="card" id="vision-card" style="display:none">
+      <div class="card-title">Simulated onboard camera</div>
+      <img id="vision-frame" style="width:100%;border-radius:6px" alt="Actual RGB and ArUco detector output" />
+      <div id="vision-status" class="sub"></div>
+      <div class="sub">Offline fixture. Three RGB cubes; four recipient squares. Synthetic calibration.</div>
+    </div>
     <div class="card">
       <div class="card-title">View Controls</div>
       <label class="chk">
@@ -358,6 +365,19 @@ const robotImg = new Image();
 let robotImgLoaded = false;
 robotImg.onload = () => { robotImgLoaded = true; };
 robotImg.src = "/robot.png";
+
+const tagImages = [0,1,2,3].map(() => new Image());
+let vision = null;
+setInterval(async () => {
+  if (state.task?.task_id !== 'vision-delivery') {document.getElementById('vision-card').style.display='none';return;}
+  tagImages.forEach((im,i)=>{if(!im.src)im.src=`/tag/${i}.png`;});
+  try {vision=await (await fetch('/vision-state')).json();
+    document.getElementById('vision-card').style.display='block';
+    document.getElementById('vision-frame').src='/vision.jpg?t='+Date.now();
+    const placed=vision.results.map(r=>`${r.color} → ID${r.tag_id}: inside square, ${r.facing_error_deg.toFixed(1)}°`).join(' | ');
+    document.getElementById('vision-status').textContent=`Seed ${vision.seed} | seen IDs: ${vision.seen_ids.join(', ') || 'none'} | ${vision.status}${placed?' | '+placed:''}`;
+  } catch(e) {}
+}, 400);
 
 const ROBOT_WIDTH_CM = 14.9;
 const ROBOT_HEIGHT_CM = 16.3;
@@ -441,7 +461,8 @@ function updateArmUI() {
         const st = arm.items[k] || "waiting";
         const cls = st === "delivered" ? "chk-delivered" : (st === "picked" ? "chk-picked" : "chk-waiting");
         const txt = st === "delivered" ? "DELIVERED ✓" : (st === "picked" ? "CARRYING" : "WAITING");
-        return `<div class="chk-item"><span>#${idx + 1}: ${k.toUpperCase()} → HOME</span><span class="chk-badge ${cls}">${txt}</span></div>`;
+        const destination = state.task?.task_id === 'vision-delivery' ? `PERSON ${idx+1} / ID ${idx}` : 'HOME';
+        return `<div class="chk-item"><span>#${idx + 1}: ${k.toUpperCase()} → ${destination}</span><span class="chk-badge ${cls}">${txt}</span></div>`;
       })
       .join("");
   } else {
@@ -699,7 +720,7 @@ function draw() {
         ctx.fillText(tag, tl.sx + 6, tl.sy + 16);
 
         // Object token inside pickup zone while waiting
-        if (itemState === "waiting") {
+        if (itemState === "waiting" && state.task.task_id !== 'vision-delivery') {
           const num = reg.name.replace(/[^0-9]/g, "") || "•";
           ctx.fillStyle = "#f59e0b";
           ctx.strokeStyle = "#fef3c7";
@@ -777,6 +798,32 @@ function draw() {
     }
   }
 
+  if (vision && state.task?.task_id === 'vision-delivery') {
+    for (const tag of vision.tags) {
+      ctx.save();
+      const z=tag.zone.map(p=>worldToScreen(p[0],p[1]));
+      ctx.fillStyle='rgba(34,197,94,.16)';ctx.strokeStyle='#4ade80';ctx.lineWidth=2;
+      ctx.beginPath();z.forEach((p,i)=>i?ctx.lineTo(p.sx,p.sy):ctx.moveTo(p.sx,p.sy));ctx.closePath();ctx.fill();ctx.stroke();
+      const p=worldToScreen(tag.x,tag.y),size=12*state.pxPerCm;
+      if(tagImages[tag.id].complete && tagImages[tag.id].naturalWidth>0)ctx.drawImage(tagImages[tag.id],p.sx-size/2,p.sy-size/2,size,size);
+      ctx.fillStyle='#f1f5f9';ctx.font='bold 12px sans-serif';ctx.fillText(`Person ${tag.id+1} / ID ${tag.id}`,p.sx-size/2,p.sy-size/2-5);
+      ctx.restore();
+    }
+    for(const cube of vision.cubes) {
+      const angle=state.theta*Math.PI/180;
+      const carried=cube.state==='carried';
+      const p=worldToScreen(carried?state.x+20*Math.cos(angle):cube.x,carried?state.y+20*Math.sin(angle):cube.y);
+      ctx.save();ctx.translate(p.sx,p.sy);ctx.rotate(-(carried?state.theta:cube.yaw)*Math.PI/180);
+      ctx.fillStyle={red:'#ef4444',green:'#22c55e',blue:'#3b82f6'}[cube.color];
+      const size=4.5*state.pxPerCm;ctx.fillRect(-size/2,-size/2,size,size);ctx.strokeStyle='white';ctx.strokeRect(-size/2,-size/2,size,size);ctx.restore();
+    }
+    const a=state.theta*Math.PI/180,f={x:Math.cos(a),y:Math.sin(a)},tip={x:state.x+20*f.x,y:state.y+20*f.y};
+    const p=worldToScreen(state.x,state.y),g=worldToScreen(tip.x,tip.y);
+    ctx.save();ctx.strokeStyle='#fef08a';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(p.sx,p.sy);ctx.lineTo(g.sx,g.sy);ctx.stroke();
+    for(const sign of [-1,1]){const gap=state.arm.carrying?2.25:4;const j={x:tip.x-sign*gap*f.y,y:tip.y+sign*gap*f.x};
+      const a=worldToScreen(j.x-3*f.x,j.y-3*f.y),b=worldToScreen(j.x+3*f.x,j.y+3*f.y);ctx.beginPath();ctx.moveTo(a.sx,a.sy);ctx.lineTo(b.sx,b.sy);ctx.stroke();}
+    ctx.restore();
+  }
   // 3. Breadcrumb trail
   if (state.trail.length > 1) {
     ctx.strokeStyle = "#38bdf8";
@@ -997,6 +1044,7 @@ evtSource.onerror = () => {
 };
 evtSource.onmessage = (e) => {
   const msg = JSON.parse(e.data);
+  if (msg.type === "vision_state") {vision=msg;return;}
   if (msg.type === "status") {
     statusText.textContent = msg.text;
     return;
@@ -1104,6 +1152,8 @@ DEMO_LOCK = threading.Lock()
 POSE_LOCK = threading.Lock()
 LATEST_POSE = {"x": 0.0, "y": 0.0, "theta": 90.0}
 DEMO_CMD = "S"
+DEMO_VISION_TWIST = None
+VISION_MISSION = None
 DEMO_ARM_CMD_QUEUE = queue.Queue()
 DEMO_OVERRIDE_POSE = None
 REACH_STOP_EVENT = threading.Event()
@@ -1217,10 +1267,11 @@ def handle_uart_arm_line(line):
 
 def send_robot_cmd(cmd_char, status=None, publish_status=True):
     """Send one command through TCP, or to the built-in simulation in demo mode."""
-    global DEMO_CMD
+    global DEMO_CMD, DEMO_VISION_TWIST
     cmd_char = cmd_char.upper()[:1]
     if DEMO_MODE:
         with DEMO_LOCK:
+            DEMO_VISION_TWIST = None
             if cmd_char in ("P", "D", "C", "Q", "M", "H"):
                 DEMO_CMD = "S"
                 DEMO_ARM_CMD_QUEUE.put(cmd_char)
@@ -1855,6 +1906,13 @@ def _run_cover_pick_place_loop(task_data):
 def reach_controller_loop():
     """Plan from current (X, Y) using SatEX and execute reach or cover pick-and-place."""
     global TASK_DATA
+    if TASK_DATA.get("task_id") == "vision-delivery" and VISION_MISSION is not None:
+        try:
+            VISION_MISSION.run()
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            send_robot_cmd("S", publish_status=False)
+            VISION_MISSION.status(f"VISION STOP: {exc}")
+        return
     with POSE_LOCK:
         start_x = LATEST_POSE["x"]
         start_y = LATEST_POSE["y"]
@@ -1883,6 +1941,9 @@ def reach_controller_loop():
 def start_reach_task():
     global REACH_THREAD
     stop_reach_task()
+    if REACH_THREAD is not None and REACH_THREAD.is_alive():
+        BROADCASTER.publish({"type":"task_status", "status":"STOPPING: wait for the current planner to finish", "tx":"S"})
+        return
     REACH_STOP_EVENT.clear()
     REACH_THREAD = threading.Thread(target=reach_controller_loop, daemon=True)
     REACH_THREAD.start()
@@ -1901,7 +1962,26 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if self.path.startswith("/vision.jpg") and VISION_MISSION is not None:
+            VISION_MISSION.observe()
+            body = VISION_MISSION.jpeg
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers(); self.wfile.write(body)
+        elif self.path == "/vision-state" and VISION_MISSION is not None:
+            body = json.dumps(VISION_MISSION.snapshot()).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif re.fullmatch(r"/tag/[0-3]\.png", self.path):
+            import cv2
+            marker = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), int(self.path[5]), 120)
+            marker = cv2.copyMakeBorder(marker,12,12,12,12,cv2.BORDER_CONSTANT,value=255)
+            body = cv2.imencode('.png', marker)[1].tobytes()
+            self.send_response(200); self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif self.path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1969,6 +2049,7 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _do_POST(self):
+        global TASK_PATH, TASK_DATA
         if self.path == "/control":
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -1980,9 +2061,26 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
 
             action = body.get("action")
             cmd = body.get("cmd")
-            if action == "select_task":
-                global TASK_PATH, TASK_DATA
+            if action == "select_task" and body.get("task") == "vision-delivery":
+                global VISION_MISSION
+                if not DEMO_MODE:
+                    self.send_error(409, "Vision fixture requires --demo; no hardware calibration is loaded")
+                    return
                 stop_reach_task()
+                if REACH_THREAD is not None and REACH_THREAD.is_alive():
+                    self.send_error(409, "Current planner is stopping; retry task selection shortly")
+                    return
+                from hitl_vision import VisionMission
+                VISION_MISSION = VisionMission(sys.modules[__name__])
+                TASK_DATA.clear(); TASK_DATA.update(VISION_MISSION.task())
+                reset_arm_state_for_task(TASK_DATA)
+                BROADCASTER.publish({"type":"task_update", "task":TASK_DATA})
+                BROADCASTER.publish(VISION_MISSION.snapshot())
+            elif action == "select_task":
+                stop_reach_task()
+                if REACH_THREAD is not None and REACH_THREAD.is_alive():
+                    self.send_error(409, "Current planner is stopping; retry task selection shortly")
+                    return
                 choice = body.get("task", "cover-pick-place")
                 if choice == "cover-pick-place":
                     TASK_PATH = COVER_PICK_PLACE_TASK
@@ -2258,6 +2356,7 @@ def demo_loop():
                 x, y, th = DEMO_OVERRIDE_POSE
                 DEMO_OVERRIDE_POSE = None
             cmd = DEMO_CMD
+            visual_twist = DEMO_VISION_TWIST
             if cmd == "Z":
                 DEMO_CMD = "S"
 
@@ -2345,7 +2444,15 @@ def demo_loop():
             demo_arm_phase = None
             reset_arm_state_for_task(TASK_DATA)
         elif not demo_arm_busy:
-            if cmd == "F":
+            if visual_twist is not None and time.monotonic() - visual_twist[2] < .3:
+                v, w, _ = visual_twist
+                midpoint = math.radians(th) + w * .01
+                x += v * 100 * .02 * math.cos(midpoint)
+                y += v * 100 * .02 * math.sin(midpoint)
+                th = (th + math.degrees(w * .02) + 180) % 360 - 180
+                steps_l_f += (v - w * .07) / .16 * 5.2
+                steps_r_f += (v + w * .07) / .16 * 5.2
+            elif cmd == "F":
                 rad = math.radians(th)
                 x += 0.32 * math.cos(rad)
                 y += 0.32 * math.sin(rad)
@@ -2387,7 +2494,7 @@ def demo_loop():
 
 
 def main():
-    global TASK_DATA, TASK_PATH, SATEX_BIN, ROBOT_SERVER, DEMO_MODE
+    global TASK_DATA, TASK_PATH, SATEX_BIN, ROBOT_SERVER, DEMO_MODE, VISION_MISSION
     parser = argparse.ArgumentParser(description="TI-RSLK HITL LTL Cover Pick & Place Simulator")
     parser.add_argument("--tcp-host", default="127.0.0.1", help="TCP bind address; use 0.0.0.0 for a Raspberry Pi (default: 127.0.0.1)")
     parser.add_argument("--command-port", type=int, default=5000, help="Laptop-to-Pi command TCP port (default: 5000)")
@@ -2397,12 +2504,20 @@ def main():
     parser.add_argument("--port-http", type=int, default=8765, help="Local HTTP server port (default: 8765)")
     parser.add_argument("--demo", action="store_true", help="Run built-in simulation without hardware or TCP")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--vision-delivery", action="store_true", help="RGB/ArUco task inside the original offline HITL simulator")
+    parser.add_argument("--seed", type=int, default=None, help="Randomized recipient layout seed")
     args = parser.parse_args()
+    if args.vision_delivery and not args.demo:
+        parser.error("--vision-delivery requires --demo until physical calibration is available")
 
     TASK_PATH = args.task
     SATEX_BIN = args.satex_bin
 
-    if os.path.exists(TASK_PATH):
+    if args.vision_delivery:
+        from hitl_vision import VisionMission
+        VISION_MISSION = VisionMission(sys.modules[__name__], args.seed)
+        TASK_DATA = VISION_MISSION.task()
+    elif os.path.exists(TASK_PATH):
         TASK_DATA = load_and_solve_task(TASK_PATH, SATEX_BIN)
     else:
         print(f"Warning: task file not found at {TASK_PATH}")
