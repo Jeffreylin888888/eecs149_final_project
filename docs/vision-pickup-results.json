@@ -1,0 +1,83 @@
+{
+  "simulation_only": true,
+  "camera_pixels_used": true,
+  "completed": [
+    "medicine-alice",
+    "food-bob",
+    "water-eve"
+  ],
+  "runs": [
+    {
+      "color": "red",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.05080953703487,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 6.88,
+        "center_error_mm": 3.741089115930207,
+        "face_error_deg": 0.10438794326138888,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    },
+    {
+      "color": "green",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.0508095370349,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 6.96,
+        "center_error_mm": 3.6967547798634603,
+        "face_error_deg": 0.20704818759267105,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    },
+    {
+      "color": "blue",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.0508095370349,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 7.4,
+        "center_error_mm": 4.14174879923255,
+        "face_error_deg": 0.9643737215054697,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    }
+  ]
+}

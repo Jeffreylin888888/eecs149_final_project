@@ -87,6 +87,10 @@ Open the [import guide](reference/ti-rslk-saahu27/UPSTREAM.md) for CCS setup, li
 
 ## Camera-based cube alignment in the existing simulator
 
+Accelerated replay of the actual simulator output:
+
+![RGB cube alignment and gated pickup](docs/vision-pickup.gif)
+
 ```sh
 python -m pip install -e '.[vision]'
 python -m eecs149_robot vision-demo --output work/vision-pickup
