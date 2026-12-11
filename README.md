@@ -93,7 +93,7 @@ Accelerated replay of the actual simulator output:
 
 ```sh
 python -m pip install -e '.[vision]'
-python -m eecs149_robot vision-demo --output work/vision-pickup
+python -m eecs149_robot vision-demo --seed 149 --output work/vision-pickup
 ```
 
 The existing `RobotSimulator` planner maps medicine/food/water to red/green/blue
@@ -119,3 +119,32 @@ Unchanged `python -m eecs149_robot demo` retains its original mock behavior.
 
 Regression tests: `python perception/tests/test_vision_pickup.py` and
 `python -m unittest discover -s tests`. No robot connection is made.
+
+### Randomized recipient tags and permitted drop squares
+
+The vision demo now includes four upright **DICT_4X4_50 tags, IDs 0–3** for
+Alice, Bob, Eve and Dana (Persons 1–4). Their distinct free grid cells, metric
+positions and orientations are randomized. Omit `--seed` for a new layout each
+run, or supply a seed to reproduce one. `layout.png` and `results.json` record it.
+The replay serves all four recipients; medicine/red is picked twice.
+
+At each existing `DROP` action, a second vision gate reads the required marker
+from camera pixels, estimates its metric pose and the square in front of it,
+and aligns the base **toward that tag**, rather than allowing quarter-turn
+symmetry as with cube pickup. Release requires fresh detection of the correct ID,
+a stationary settled base, and all four brick corners inside the permitted
+square with a 5 mm margin. Wrong IDs, loss of the marker and unverified drop
+alignment block the simulator's `place()` action.
+
+Simulation dimensions: 150 mm marker, marker center 90 mm above ground, 100 mm
+square zone centered 140 mm in front of the marker. The fixed simulated camera
+uses fx=fy=400 px at 640x480 (about 77 degrees horizontal field of view), 280 mm
+height and 40-degree downward tilt. This wider field keeps the full card visible
+through the tested pickup and delivery approaches. These are **fixture values**,
+not measurements of the real robot. Local placement uses ideal odometry and a
+mock arm; navigation between grid cells remains discrete. Carried-arm occlusion
+and physical release/contact dynamics are not modeled.
+
+Tests: `python perception/tests/test_tag_delivery.py` covers randomized layout
+constraints, all four decoded IDs, face-on release, full-footprint containment,
+and lost/wrong-ID refusal. CI uploads the complete replay and traces.

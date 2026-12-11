@@ -19,10 +19,11 @@ def main() -> None:
     sp.add_argument("--deadline", type=int, default=100)
     vision = sub.add_parser("vision-demo", help="Run camera-based cube alignment inside the repository simulator")
     vision.add_argument("--output", default="work/vision-pickup")
+    vision.add_argument("--seed", type=int, default=None, help="Recipient layout seed; omitted means a new random layout")
     args = parser.parse_args()
     if args.command == "vision-demo":
         from .vision_simulation import main as vision_main
-        vision_main(args.output)
+        vision_main(args.output, seed=args.seed)
     elif args.command == "test":
         import pathlib
         root = pathlib.Path(__file__).resolve().parent.parent

@@ -36,4 +36,11 @@ class VisualGraspGuards(unittest.TestCase):
         self.assertIsNone(sim.held)
         self.assertEqual(sim.arm.driver.history,[])
 
+    def test_existing_simulator_blocks_unverified_drop(self):
+        sim=RobotSimulator(sample_world(),before_drop=lambda item,recipient:False)
+        with self.assertRaises(SafetyError):sim.execute(Request('r','medicine','alice',1))
+        self.assertEqual(sim.held,'medicine')
+        self.assertEqual(sim.completed,[])
+        self.assertEqual(len(sim.arm.driver.history),3)
+
 if __name__=='__main__':unittest.main()

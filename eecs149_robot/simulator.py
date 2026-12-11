@@ -22,6 +22,7 @@ class RobotSimulator:
     arm: ArmController = field(default_factory=lambda: ArmController(MockArm()))
 
     before_pick: Callable[[str], bool] | None = None
+    before_drop: Callable[[str, str], bool] | None = None
 
     def __post_init__(self):
         if self.position is None:
@@ -51,6 +52,8 @@ class RobotSimulator:
         elif a is Action.DROP:
             if self.held != plan.request.item or self.position != self.world.recipients[plan.request.recipient]:
                 raise SafetyError("Drop precondition false")
+            if self.before_drop is not None and not self.before_drop(plan.request.item, plan.request.recipient):
+                raise SafetyError("Recipient tag and drop-zone alignment have not authorized release")
             self.arm.place()
             self.held = None
             self.completed.append(plan.request.request_id)

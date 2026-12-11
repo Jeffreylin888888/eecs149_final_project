@@ -23,8 +23,9 @@ def grasp_errors(pose,cube,reach):
 
 class VisualGraspAligner:
     """Feedback to a face-normal pregrasp pose using differential-drive motion."""
-    def __init__(self,color,config):
+    def __init__(self,color,config,directed=False):
         self.color,self.cfg=color,config
+        self.directed=directed
         self.anchor=None
         self.heading=None
         self.settled=None
@@ -54,19 +55,20 @@ class VisualGraspAligner:
             return self.stop('Base too close to cube')
         if self.anchor is None:
             self.anchor=cube
-            self.heading=min((wrap(cube.yaw+i*math.pi/2) for i in range(4)),
+            self.heading=cube.yaw if self.directed else min((wrap(cube.yaw+i*math.pi/2) for i in range(4)),
                              key=lambda h:abs(wrap(h-math.atan2(cube.y-pose.y,cube.x-pose.x))))
         elif (math.hypot(cube.x-self.anchor.x,cube.y-self.anchor.y)>.015
-              or abs(face_error(cube.yaw,self.anchor.yaw))>math.radians(4)
+              or abs(wrap(cube.yaw-self.anchor.yaw) if self.directed else face_error(cube.yaw,self.anchor.yaw))>math.radians(4)
               or abs(cube.side_m-self.anchor.side_m)>.003):
             return self.stop('Cube moved; re-acquire before approaching')
         # Recompute the goal from current visual feedback, maintaining the chosen face.
-        heading=self.heading+face_error(cube.yaw,self.heading)
+        heading=cube.yaw if self.directed else self.heading+face_error(cube.yaw,self.heading)
         gx=cube.x-c.grasp_reach_m*math.cos(heading)
         gy=cube.y-c.grasp_reach_m*math.sin(heading)
         dx,dy=gx-pose.x,gy-pose.y
         rho=math.hypot(dx,dy)
         point_error,angle_error=grasp_errors(pose,cube,c.grasp_reach_m)
+        if self.directed:angle_error=abs(wrap(pose.theta-cube.yaw))
         if point_error<=c.position_tolerance_m and angle_error<=c.heading_tolerance_rad:
             if self.settled is None:self.settled=now
             ready=now-self.settled>=c.settle_s

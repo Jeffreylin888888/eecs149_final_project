@@ -28,7 +28,8 @@ jobs:
       - run: python -m eecs149_robot.alignment_demo --output work/grasp-alignment
       - run: python perception/tests/test_brick_colors.py
       - run: python perception/tests/test_vision_pickup.py
-      - run: python -m eecs149_robot vision-demo --output work/vision-pickup
+      - run: python perception/tests/test_tag_delivery.py
+      - run: python -m eecs149_robot vision-demo --seed 149 --output work/vision-pickup
       - uses: actions/upload-artifact@v4
         with:
           name: vision-pickup-replay
