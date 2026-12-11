@@ -15,3 +15,22 @@ jobs:
       - run: python -m eecs149_robot demo
       - run: make -C firmware/msp432 test
       - run: node tests/test_teleop_ui.cjs
+  vision:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[vision]' Pillow
+      - run: python perception/tests/run_synthetic_tests.py
+      - run: python perception/simulate_deliveries.py --output work/delivery-vision
+      - run: python -m eecs149_robot.alignment_demo --output work/grasp-alignment
+      - run: python perception/tests/test_brick_colors.py
+      - run: python perception/tests/test_vision_pickup.py
+      - run: python -m eecs149_robot vision-demo --output work/vision-pickup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vision-pickup-replay
+          path: work/vision-pickup/
+          retention-days: 7

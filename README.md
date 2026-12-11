@@ -84,3 +84,34 @@ See [test evidence](docs/TEST_RESULTS.md), [hardware setup](docs/HARDWARE_SETUP.
 The [saahu27/TI-RSLK reference snapshot](reference/ti-rslk-saahu27/UPSTREAM.md) adds 52 lab and example projects alongside this repository's robot application. It includes the fork's completed motor-driver exercises, CCS project files, shared libraries, and upstream documentation, pinned to commit `aba15495d8057eb3378c277bf707a7cabdfb3c03`.
 
 Open the [import guide](reference/ti-rslk-saahu27/UPSTREAM.md) for CCS setup, licensing, and the exact import scope. These are upstream reference projects; the active firmware remains under `firmware/msp432/`. The original selected references remain under `reference/tirslk/`.
+
+## Camera-based cube alignment in the existing simulator
+
+```sh
+python -m pip install -e '.[vision]'
+python -m eecs149_robot vision-demo --output work/vision-pickup
+```
+
+The existing `RobotSimulator` planner maps medicine/food/water to red/green/blue
+cubes. At each `PICK`, a gate runs the same color and face-corner detector used
+by the laptop camera on rendered onboard-camera pixels. Known simulated camera
+calibration converts the top-face corners to a metric cube pose. A differential-
+drive controller aligns the base and parallel gripper jaws, waits for stable
+alignment at rest, then simulates lowering, closing and lifting. The existing
+mock-arm pickup and delivery plan continue only after this gate succeeds.
+
+Results and per-frame measurements are saved to `results.json` and `final.png`.
+Install Pillow (`python -m pip install Pillow`) to also generate an animated
+`alignment-pickup.gif`; otherwise numbered PNG frames are written.
+
+The fixture assumes 45 mm cubes, 200 mm grasp reach, 60 mm base radius, a camera
+280 mm high and tilted down 40 degrees, and ideal odometry. It checks geometry
+and sequencing, **not friction, contact forces, arm linkage dynamics, real servo
+calibration, or arbitrary obstacle avoidance**. The mock lift attaches the cube
+kinematically; it is not evidence of a physical grasp. Grid navigation is still
+discrete; continuous camera feedback is exercised locally at each pickup.
+Camera loss, stale observations and invalid face geometry prevent pickup.
+Unchanged `python -m eecs149_robot demo` retains its original mock behavior.
+
+Regression tests: `python perception/tests/test_vision_pickup.py` and
+`python -m unittest discover -s tests`. No robot connection is made.

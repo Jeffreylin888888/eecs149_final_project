@@ -28,6 +28,77 @@ tested yet; the lens arrives Dec 5. The Picamera2 code path has never run.
 
 ## Setup
 
+### Run the four-recipient delivery simulation first
+
+From the repository root, in a Python virtual environment:
+
+```bash
+python -m pip install -e '.[vision]'
+python perception/simulate_deliveries.py --output work/delivery-vision
+```
+
+This runs the existing `Perception.process` detector on independently generated
+camera images: recipient IDs **0, 1, 2, 3** and **red, green, blue** bricks.
+It saves raw and annotated PNGs, a machine-readable `results.json`, and a separate
+`synthetic-model/` directory. It never opens the camera, sends movement commands,
+or changes your real learned colors. Exit status is nonzero if any scenario fails.
+
+The 11 scenarios cover normal/dim/bright light, 90-degree tag rotation, perspective,
+mild blur, noise and shifted bricks, a missing blue brick, a missing recipient tag,
+an unassigned tag, and an empty scene. Assertions check exact object identities and
+counts, recipient names, center errors within 6 pixels, and selection (or absence)
+of the requested color. Colored shirts and simple distractors must not become cargo.
+Use `--seed INTEGER` to repeat with another noise sample.
+
+The four delivery pages generated for this project have **150 mm black marker
+squares**, using `DICT_4X4_50`. This demo's generated `figures.json` therefore sets
+`tag_size_cm` to **15.0**. The original `targets/` cards and the default
+`perception/figures.json` use **4.0 cm**. When using the 150 mm delivery pages on the
+robot, set the actual data directory's `tag_size_cm` to 15.0 and map IDs 0-3 to the
+four recipients. Measure the printed black square after printing at Actual Size.
+Tag recognition works with either size, but an incorrect size corrupts range estimates.
+
+This is image-level simulation, not a real camera or physical delivery test. The
+model learns from synthetic color examples, so teach the real bricks again under
+demo lighting. Tag range fields in this demo use assumed camera intrinsics and
+are not validated metric measurements. Navigation, pickup, delivery routing,
+occlusion recovery, and performance on the Raspberry Pi remain hardware checks.
+
+### Three-DOF final-approach simulation
+
+For the **EE149 three-DOF lift / tilt / gripper arm**, the base supplies the missing
+wrist-yaw alignment. Run the separate final-approach simulation from the repo root:
+
+```bash
+python -m eecs149_robot.alignment_demo --output work/grasp-alignment
+python -m unittest discover -s tests -p 'test_grasp_alignment.py' -v
+```
+
+`eecs149_robot/grasp_alignment.py` selects one of four equivalent cube faces,
+approaches a staging point, turns squarely toward that face, advances to the grasp
+position, and commands zero wheel velocity for a settling interval before returning
+`ready=True`. Lost/stale/wrong-color observations, a moved target, or an incompatible
+base footprint revoke readiness and return zero commands. The caller must pass the
+current observation every update; a hardware command watchdog is still required.
+
+This is **a separate geometric control simulation**, not an end-to-end camera-to-arm
+test. Its cube position/orientation is explicitly supplied by the simulator. The
+20 cm reach, 6 cm base radius, 14 cm wheel track and 4.5 cm cube are test fixtures,
+not physical measurements. It checks clearance from the target cube only and assumes
+an otherwise empty staging area. The demo saves PNG frames and a numerical trace.
+No servo command, physical pickup, or placement occurs.
+
+Before joining this to the real robot: calibrate the camera-to-base transform,
+recover the cube's floor-plane position and face orientation, measure arm reach and
+base dimensions, and verify the lift/tilt/gripper poses. `angle_deg` in a color
+detection is an **image-space** angle and cannot be used directly as floor yaw.
+A square's face orientations are equivalent modulo 90 degrees; a single color
+centroid cannot supply that orientation. Grasping also needs wheel-stop feedback
+and a physical grasp-success check. The existing MSP432 serial controls do not by
+themselves provide a TurtleBot base driver or connect this controller to hardware.
+
+### Camera setup
+
 1. Lens: unscrew the C-CS adapter ring from the HQ Camera (the 6 mm lens is CS-mount), then screw the lens in.
 2. Ribbon: on the Pi 3B+ the silver contacts face the HDMI port.
 3. Power: 5.1 V, 2.5 A or more on micro-USB. If the red PWR LED goes off, the supply is too weak.
@@ -148,3 +219,28 @@ Draws pictures with known answers and runs the real commands on them. Results on
 
 Speed: 3.9 ms per 640x480 frame on one laptop core. A Pi 3B+ is roughly 8-15x slower, so about
 17-30 frames/s is expected; not yet measured.
+
+### Laptop camera with conservative RGB brick filters
+
+Run `python perception/laptop_camera.py --data work/laptop-live`, then open
+http://127.0.0.1:8765 and start the camera. This view uses `BrickColorModel`
+with fixed vivid red/green/blue hue limits, compact convex quadrilateral
+silhouettes, size limits, and rejection of objects cut off by the image border.
+Teaching is optional and requires at least 90% of the center box to match the
+chosen color; it only narrows the hue window. Old unvalidated color samples are
+preserved but ignored; new samples use `validated-brick-colors.json`.
+
+These are **brick candidates**, not semantic object identification. A similarly
+colored rectangular background object may still pass. Pale, tiny, occluded or
+strongly perspective-distorted bricks may be rejected. Validate with the actual
+bricks and lighting before enabling any robot motion. ArUco detection is unchanged.
+Run `python perception/tests/test_brick_colors.py` for the RGB filter regressions.
+
+The laptop view now uses `cube_faces.py` to fit a visible face, splitting bright
+and shaded regions when possible. It reports four ordered face corners, each
+edge's image angle and gradient support, and an image angle modulo 90 degrees.
+Inference is normalized to 640 pixels wide. Brightness does not prove a face is
+the top; hidden edges and 3D yaw are not inferred. `robot_pose_valid` remains false.
+Metric pickup requires cube dimensions, camera intrinsics, camera-to-base
+calibration, and validation of the selected physical face. The live view does
+not send motor commands. Similar-colored rectangular distractors remain possible.

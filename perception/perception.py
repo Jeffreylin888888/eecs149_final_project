@@ -263,6 +263,20 @@ def find_bricks(bgr, model, min_area, ignore_zones=()):
             aspect = max(w, h) / max(min(w, h), 1.0)
             if fill < 0.55 or aspect > 4.5:
                 continue
+            if getattr(model, 'strict_bricks', False):
+                height, width = bgr.shape[:2]
+                x, y, bw, bh = cv2.boundingRect(c)
+                hull_area = cv2.contourArea(cv2.convexHull(c))
+                polygon = cv2.approxPolyDP(c, .025 * cv2.arcLength(c, True), True)
+                # Reject background-sized regions, slivers, irregular clothing,
+                # clipped objects and non-rectangular color patches.
+                if (area < max(min_area, width * height * .0015)
+                        or area > width * height * .18 or min(w, h) < 14
+                        or fill < .80 or aspect > 2.8
+                        or area / max(hull_area, 1) < .94
+                        or len(polygon) != 4 or not cv2.isContourConvex(polygon)
+                        or x <= 1 or y <= 1 or x + bw >= width - 1 or y + bh >= height - 1):
+                    continue
             M = cv2.moments(c)
             u, v = M['m10'] / M['m00'], M['m01'] / M['m00']
             box = cv2.boxPoints(rect)
