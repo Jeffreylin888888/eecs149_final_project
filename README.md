@@ -77,6 +77,17 @@ Use the same `--command-port` and `--telemetry-port` values on both sides if cha
 
 Open `http://127.0.0.1:8765`, choose **Cover Pick & Place (3 Places)**, **Simple Reach**, or **Reach-Avoid**, and click **Run LTL Task**. SatEX synthesizes waypoints from the robot's current `(X, Y)` and streams `F/B/L/R/S`; at each pickup zone and Home Base, the controller pauses and sends `P` (Pickup) or `D` (Drop), displaying Pickup Mode / Carrying / Drop Mode via status banners, pulsing canvas rings, and object checklists without rendering the arm itself.
 
+### Camera: capture on the Pi, detection on the laptop
+
+The Pi sends JPEG frames to the laptop on a third TCP connection (port 5002); ArUco and every other detector run on the laptop in `vision/`. `hitl_sim.py` starts the camera server and shows the live view with detections in its page. To try it on one computer without the planner or a camera:
+
+```sh
+python -m vision                              # viewer at http://127.0.0.1:8766
+python tools/rslk_camera_client.py --demo     # synthetic scene
+```
+
+On the Pi, run `python3 rslk_camera_client.py --host LAPTOP_IP` next to `rslk_tcp_client.py`. A new feature is one file in `vision/detectors/`. Tested offline only; not yet run on the Pi or a real camera. See [vision](docs/VISION.md).
+
 ## Keyboard teleoperation
 
 Double-click **`Start-Teleop.command`**, or run `.venv/bin/python tools/robot_teleop.py`.
