@@ -30,7 +30,9 @@ def main():
     args = parser.parse_args()
     server.DEMO_MODE = True
     server.SATEX_BIN = args.satex_bin
-    mission = VisionMission(server, args.seed)
+    mission = VisionMission(
+        server, args.seed, map_path=args.output.with_name("remembered-map.json")
+    )
     server.VISION_MISSION = mission
     server.TASK_DATA = mission.task()
     server.REACH_STOP_EVENT.clear()
@@ -55,12 +57,21 @@ def main():
     passed = (
         error is None
         and result["arm"]["mission_complete"]
-        and len(result["results"]) == 3
+        and len(result["results"]) == 4
+        and result["map_at_start"] == []
+        and len(result["discovery_errors"]) == 16
+        and max(x["error_mm"] for x in result["discovery_errors"]) < 20
+        and result["stock"] == {"red": 3, "green": 3, "blue": 2}
+        and len({p["cube_id"] for p in result["pickups"]}) == 4
+        and len({p["truth_id"] for p in result["pickups"]}) == 4
+        and all(p["source"] and p["success"] for p in result["pickups"])
     )
     print(
         json.dumps(
             {
                 "success": passed,
+                "remembered": result["remembered"],
+                "remaining_stock": result["stock"],
                 "pickups": result["pickups"],
                 "deliveries": result["results"],
                 "error": error,

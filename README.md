@@ -38,11 +38,11 @@ This product includes software developed by Cyber-Physical & Systems Lab at UCLA
 
 The HITL 2D visualizer (`hitl_sim.py`) connects the SatEX LTL planner to the TI-RSLK MAX through **Laptop → TCP → Raspberry Pi → UART → TI-RSLK**. It supports wheel drive (`F/B/L/R/S/Z`) and robot-arm pick/place (`P/D/C/Q/M/H`) via the unified `Lab16_Tach_UART` firmware. The laptop hosts separate TCP servers for commands (port 5000) and 10 Hz telemetry (port 5001); the standalone `tools/rslk_tcp_client.py` connects to both.
 
-### RGB cubes and four recipient tags in this same HITL simulator
+### Discover, remember and deliver from source stock in the same HITL simulator
 
-This mode extends the original `hitl_sim.py` from `codex/ltl-motion-planner`.
-It retains the original browser canvas, TI-RSLK sprite, 2 m arena, pickup
-locations, 50 Hz demo physics, waypoint PID, 10 Hz odometry, and mock UART arm.
+This extends the original `hitl_sim.py` from `codex/ltl-motion-planner`, retaining
+its browser canvas, TI-RSLK sprite, 2 m arena, three source-area centers, SatEX
+solver, waypoint PID, 50 Hz demo physics, 10 Hz odometry and mock UART arm.
 
 ```sh
 python3 -m venv .venv
@@ -51,48 +51,76 @@ python3 -m venv .venv
   --satex-bin .venv/bin/satex
 ```
 
-Requires Python 3.11+ for SatEX. Open `http://127.0.0.1:8765` and click
-**Run LTL Task**. If that port is occupied, add `--port-http 8766`.
-The original task modes remain in the dropdown. Select
-**RGB Cubes + 4 ArUco Drop Zones** to generate a fresh random layout;
-omit `--seed` at startup for another random layout.
+Python 3.11+ is required for SatEX. Open `http://127.0.0.1:8765` and click
+**Run LTL Task**. Add `--port-http 8766` if that port is already occupied.
+The dropdown retains the original modes; **Camera Discovery + Stock Deliveries**
+generates a fresh random recipient layout. Omit `--seed` for a random startup.
 
-Red, green and blue cubes occupy the original three pickup locations. Four
-upright DICT_4X4_50 markers (IDs 0–3) have randomized positions and orientations
-in the recipient half of the arena. Each has a 100 mm square in front of it.
-The three available cubes go to Persons 1–3; Person 4's square remains available.
-Run again resets the cubes for another offline demonstration.
+There are **four cubes in each original source area**: 4 red, 4 green, 4 blue.
+Four upright DICT_4X4_50 tags (IDs 0–3) have randomized positions and headings.
+Each permitted 100 mm drop square surrounds its labeled person-circle marker
+in front of the tag. The circles represent delivery points, not physical bodies.
+The demonstration requests red → Person 1, blue → Person 2, blue → Person 3,
+and green → Person 4, leaving 3 red, 2 blue and 3 green cubes at the sources.
 
-SatEX solves a reach task for each staging point; the existing PID drives
-the resulting waypoints. Near a cube, the actual RGB/face-corner detector runs
-on a rendered onboard-camera image. Calibrated geometry and visual feedback
-align the base/gripper with a face, then permit the original `P` command.
-Near a recipient, the actual ArUco decoder and pose estimator align the base
-toward the correct tag. `D` requires a settled base and the whole cube footprint
-inside its square with a 5 mm margin. The sidebar displays the detector image;
-the arena shows cube orientation, parallel gripper jaws, and recipient squares.
-The mission order is red → ID0, green → ID1, blue → ID2; SatEX solves each
-navigation leg rather than synthesizing this entire pickup/drop ordering.
+The robot starts with **an empty target map**. It surveys predetermined poses
+in the central aisle, capturing camera images while rotating and translating.
+The RGB face-corner detector and ArUco decoder measure locations from pixels;
+known camera/target dimensions plus odometry express them in a common frame.
+Three consistent observations confirm each target. Estimates are fused, retained
+out of view, and updated on re-observation. Cube identities are associated by
+color and position; source clusters are learned from the observed groups.
 
-**Simulation fixtures:** 45 mm cubes, 200 mm gripper reach, 111 mm conservative
-base radius, 150 mm tags with centers 90 mm high, zones centered 140 mm in
-front of tags, and the camera calibration documented below. This remains the
-original kinematic/mock-arm simulation, not contact physics. Camera/arm
-calibration, carried-arm occlusion, and collision avoidance around other cubes
-or tag boards need further work before hardware use. This mode requires
-`--demo` and never sends commands to a physical robot.
+Only confirmed source inventory is eligible for pickup. Carried and delivered
+cubes keep their identities and cannot return to stock; unknown cubes within
+recipient areas are excluded too. Both blue requests therefore use different
+source cubes. Manual P/D/C commands are disabled in this mode so they cannot
+bypass the inventory and alignment checks. The original task modes keep manual
+arm control.
+
+SatEX plans each route to a staging pose obtained from the remembered map.
+Fresh camera feedback then aligns the base/gripper with the selected cube face
+before `P`, or faces the required tag before `D`. With several same-colored
+cubes visible, the controller associates the target by its measured position.
+Release requires a stationary settled base and the entire cube footprint inside
+the camera-estimated square with a 5 mm margin. `hitl_scene.py` owns rendering
+and independent evaluation truth; it supplies no navigation target coordinates.
+
+The arena displays the robot's learned map: solid objects are currently seen,
+faded objects are remembered, and hollow candidates await confirmation. The
+source labels show remaining stock. An optional **Show simulator truth** overlay
+is for visual comparison only. The sidebar includes the actual detector image,
+map counts and **Download remembered map**. JSON is also saved to
+`work/hitl-vision/map-<seed>.json`, including identities, state, observations and
+events. Browser refresh preserves the active map; a new mission explicitly resets
+the scene and starts discovery from scratch. `SceneMemory.load` supports saved
+maps only when the caller supplies the matching odometry-frame ID.
+
+This is **camera-based semantic mapping with ideal odometry**, not visual SLAM:
+there is no camera-only robot localization, drift correction or loop closure.
+The fixture assumes a known arena/central search aisle, four stock cubes per
+color, a flat floor, 45 mm cubes, 200 mm gripper reach, 111 mm base radius, 150 mm
+tags centered 90 mm high, and drop zones 140 mm in front of the tags. Camera
+calibration is synthetic. Contact forces, real arm linkage/servo calibration,
+carried-arm occlusion and general obstacle avoidance are not modeled. The mode
+requires `--demo` and never commands hardware.
 
 Repeat the complete real-time backend check (normally 4–6 minutes):
 
 ```sh
+.venv/bin/python -m unittest discover -s tests
 .venv/bin/python perception/tests/test_hitl_vision.py
 .venv/bin/python tools/check_hitl_vision.py --seed 149 \
   --satex-bin .venv/bin/satex --output work/hitl-vision/results.json
 ```
 
-The integration check runs the same `demo_loop`, SatEX calls, vision gates,
-and mock arm as the browser, saving measured pickup/drop errors and completion
-state. It does not substitute a second robot model or teleport the base.
+It executes the same `demo_loop`, SatEX routes, camera mapping, alignment gates
+and mock arm as the browser. Results verify an empty starting map, all 16 learned
+targets, mapping error, four distinct source pickups, correct drop containment,
+and remaining inventory. CI uploads the result and remembered map. Pixel-level
+tests also shift the scene away from the original coordinates and verify that
+the learned map follows the image measurements. Camera blackout prevents new
+discovery; existing locations remain remembered without authorizing a blind grasp.
 
 Task files are `cover_pick_place_task.json` (`F(place1 & F(home)) & F(place2 & F(home)) & F(place3 & F(home))` with one-at-a-time return-to-home constraints), `reach_task.json` (`F (r1 in goal)`), and `reach_avoid_task.json` (`F (r1 in goal) & G !(r1 in obstacle)`).
 

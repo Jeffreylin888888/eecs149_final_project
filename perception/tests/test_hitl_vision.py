@@ -1,18 +1,18 @@
-"""Checks for the RGB mode in the original HITL arena."""
+"""Camera discovery checks in the original HITL scene, independent of truth plans."""
 
+from dataclasses import replace
 import math
 from pathlib import Path
 import sys
 import threading
-import time
 import unittest
 from unittest.mock import Mock, patch
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hitl_sim as server
 from hitl_vision import VisionMission
-from eecs149_robot.tag_delivery import observed_zone, zone_corners
-import numpy as np
+from eecs149_robot.tag_delivery import zone_corners
 
 
 class HITLVisionTests(unittest.TestCase):
@@ -29,73 +29,160 @@ class HITLVisionTests(unittest.TestCase):
             self.addCleanup(p.stop)
         self.mission = VisionMission(server, 149)
         self.addCleanup(self.mission.temp.cleanup)
+        self.mission.map_path = Path(self.mission.temp.name) / "memory.json"
+        self.mission.memory.path = None
 
-    def test_original_arena_and_pickup_centers(self):
-        self.assertEqual(
-            [(c.x * 100, round(c.y * 100)) for c in self.mission.cubes],
-            [(-40, 35), (0, 55), (40, 35)],
-        )
+    def cover_camera_views(self, positions=None):
+        clock = [1.0]
+
+        def tick():
+            clock[0] += 0.1
+            return clock[0]
+
+        with patch("hitl_vision.time.monotonic", tick):
+            for x, y in positions or [(0, 0), (0, 0.18), (0, -0.14)]:
+                if any(
+                    t and math.hypot(x - t.x, y - t.y) < 0.22
+                    for t in (self.mission.memory.get("tag", str(i)) for i in range(4))
+                ):
+                    continue
+                for angle in range(0, 360, 3):
+                    server.LATEST_POSE.update(x=x * 100, y=y * 100, theta=angle)
+                    self.mission.observe()
+                if all(
+                    len(self.mission.memory.available(c)) == 4
+                    for c in ("red", "green", "blue")
+                ):
+                    break
+
+    def test_additional_random_layouts_are_camera_discoverable(self):
+        positions = [
+            (0, 0),
+            (0, 0.18),
+            (0, -0.14),
+            (-0.25, -0.25),
+            (0.25, -0.25),
+            (0, -0.3),
+            (-0.14, 0.14),
+            (0.14, 0.14),
+            (0, 0.28),
+        ]
+        for seed in (23, 8, 310, 1001):
+            self.mission = VisionMission(server, seed)
+            self.addCleanup(self.mission.temp.cleanup)
+            self.mission.memory.path = None
+            self.cover_camera_views(positions)
+            self.assertEqual(self.mission.snapshot()["remembered"], 16)
+            self.assertEqual(
+                self.mission.snapshot()["stock"], dict(red=4, green=4, blue=4)
+            )
+
+    def test_original_arena_four_cubes_per_source_and_empty_map(self):
+        self.assertEqual(self.mission.snapshot()["remembered"], 0)
+        self.assertEqual(self.mission.snapshot()["cubes"], [])
+        self.assertEqual(self.mission.snapshot()["tags"], [])
+        for color, x, y in [
+            ("red", -0.4, 0.35),
+            ("green", 0, 0.55),
+            ("blue", 0.4, 0.35),
+        ]:
+            cubes = [c for c in self.mission.scene.cubes.values() if c.color == color]
+            self.assertEqual(len(cubes), 4)
+            self.assertAlmostEqual(sum(c.x for c in cubes) / 4, x)
+            self.assertAlmostEqual(sum(c.y for c in cubes) / 4, y)
         self.assertEqual(
             self.mission.task()["regions"][0]["bounds"],
             dict(x_min=-100, x_max=100, y_min=-100, y_max=100),
         )
-        self.assertEqual([s.tag_id for s in self.mission.stations], [0, 1, 2, 3])
+        self.assertEqual(
+            len(self.mission.task()["regions"]), 2
+        )  # no target pose priors
 
-    def test_random_stations_fit_arena_and_are_reproducible(self):
+    def test_random_recipient_squares_fit_arena(self):
         for seed in (149, 23, 8, 310):
             m = VisionMission(server, seed)
             self.addCleanup(m.temp.cleanup)
-            for i, s in enumerate(m.stations):
+            for i, s in enumerate(m.scene.stations):
                 self.assertTrue(np.all(np.abs(zone_corners(s)) < 0.9))
-                for other in m.stations[:i]:
+                for other in m.scene.stations[:i]:
                     self.assertGreater(math.hypot(s.x - other.x, s.y - other.y), 0.45)
             if seed == 149:
-                self.assertEqual(m.stations, self.mission.stations)
+                self.assertEqual(m.scene.stations, self.mission.scene.stations)
             else:
-                self.assertNotEqual(m.stations, self.mission.stations)
+                self.assertNotEqual(m.scene.stations, self.mission.scene.stations)
 
-    def test_all_four_tags_decode_in_original_arena(self):
-        for s in self.mission.stations:
-            n = np.array([math.cos(s.yaw), math.sin(s.yaw)])
-            p = s.zone_center() + 0.3 * n
-            server.LATEST_POSE.update(
-                x=p[0] * 100, y=p[1] * 100, theta=math.degrees(s.yaw + math.pi)
-            )
-            pose, now, _, tags = self.mission.observe()
-            self.assertIn(s.tag_id, [tag_id for tag_id, _ in tags])
-            estimate = observed_zone(tags, s, self.mission.camera, pose, now)
-            self.assertIsNotNone(estimate)
-            self.assertLess(
-                np.linalg.norm(
-                    [estimate.x - s.zone_center()[0], estimate.y - s.zone_center()[1]]
-                ),
-                0.015,
-            )
+    def test_preview_does_not_populate_robot_memory(self):
+        self.mission.observe(update_map=False)
+        self.assertEqual(self.mission.snapshot()["remembered"], 0)
+        self.assertEqual(self.mission.frames, 0)
 
-    def test_no_cube_observation_blocks_original_arm_command(self):
-        c = self.mission.cubes[0]
-        server.LATEST_POSE.update(x=(c.x - 0.3) * 100, y=c.y * 100, theta=0)
-        sleeps = 0
+    def test_all_objects_are_learned_from_pixels_and_remembered_out_of_view(self):
+        self.cover_camera_views()
+        snapshot = self.mission.snapshot()
+        self.assertEqual(snapshot["remembered"], 16)
+        self.assertEqual(snapshot["stock"], {"red": 4, "green": 4, "blue": 4})
+        self.assertEqual({t["id"] for t in snapshot["tags"]}, {0, 1, 2, 3})
+        self.assertLess(
+            max(
+                r["error_mm"] for r in self.mission.scene.audit_map(self.mission.memory)
+            ),
+            10,
+        )
+        with patch.object(
+            self.mission.scene,
+            "render",
+            return_value=np.full((480, 640, 3), 155, np.uint8),
+        ):
+            self.mission.observe()
+        remembered = self.mission.snapshot()["map"]["landmarks"]
+        self.assertEqual(len(remembered), 16)
+        self.assertTrue(all(not item["visible"] for item in remembered))
+        self.assertEqual(
+            self.mission.snapshot()["stock"], {"red": 4, "green": 4, "blue": 4}
+        )
+
+    def test_altered_world_is_measured_without_using_original_target_coordinates(self):
+        for key, cube in list(self.mission.scene.cubes.items()):
+            if cube.color == "red":
+                self.mission.scene.cubes[key] = replace(
+                    cube, x=cube.x - 0.04, y=cube.y + 0.025
+                )
+        self.cover_camera_views()
+        stock = self.mission.memory.available("red")
+        self.assertEqual(len(stock), 4)
+        self.assertAlmostEqual(sum(c.x for c in stock) / 4, -0.44, delta=0.008)
+        self.assertAlmostEqual(sum(c.y for c in stock) / 4, 0.375, delta=0.008)
+        # Selection uses the learned map only; renderer coordinates can be absent.
+        self.mission.scene.cubes = {}
+        key, stage = self.mission.choose_source("red")
+        self.assertTrue(key.startswith("red-"))
+
+    def test_black_camera_cannot_discover_or_authorize_pickup(self):
+        with patch.object(
+            self.mission.scene,
+            "render",
+            return_value=np.full((480, 640, 3), 155, np.uint8),
+        ):
+            for _ in range(5):
+                self.mission.observe()
+        self.assertEqual(self.mission.memory.snapshot()["landmarks"], [])
+        with self.assertRaisesRegex(RuntimeError, "No confirmed"):
+            self.mission.choose_source("blue")
+
+    def test_stopped_discovery_sends_no_pick_or_drop(self):
+        calls = [0]
 
         def stop_after_frame(_):
-            nonlocal sleeps
-            sleeps += 1
-            if sleeps > 1:
+            calls[0] += 1
+            if calls[0] > 1:
                 server.REACH_STOP_EVENT.set()
             return True
 
         with (
-            patch.object(self.mission, "navigate"),
-            patch.object(
-                self.mission,
-                "observe",
-                side_effect=lambda: (self.mission.pose(), time.monotonic(), [], []),
-            ),
             patch.object(server, "send_robot_cmd"),
             patch.object(server, "_execute_arm_action") as arm,
             patch.object(server, "_sleep_interruptible", side_effect=stop_after_frame),
         ):
-            # Stop after the first WAITING update without waiting 45 seconds.
             with self.assertRaisesRegex(RuntimeError, "Stopped"):
                 self.mission.run()
             arm.assert_not_called()

@@ -314,7 +314,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card">
       <div class="card-title">LTL Task &amp; Drive Control</div>
       <select id="sel-task" style="width:100%;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:#1e293b;color:#f1f5f9;border:1px solid #334155;font-size:12px;">
-        <option value="vision-delivery">RGB Cubes + 4 ArUco Drop Zones</option>
+        <option value="vision-delivery">Camera Discovery + Stock Deliveries</option>
         <option value="cover-pick-place">Cover Pick &amp; Place (Order-Free, 3 Places)</option>
         <option value="reach">Simple Reach — F (r1 in goal)</option>
         <option value="reach-avoid">Reach-Avoid — F (goal) &amp; G !(obstacle)</option>
@@ -337,7 +337,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card-title">Simulated onboard camera</div>
       <img id="vision-frame" style="width:100%;border-radius:6px" alt="Actual RGB and ArUco detector output" />
       <div id="vision-status" class="sub"></div>
-      <div class="sub">Offline fixture. Three RGB cubes; four recipient squares. Synthetic calibration.</div>
+      <div id="map-status" class="sub"></div>
+      <div class="sub">4 cubes per source. Solid = seen; faded = remembered. Recipient cubes are never stock.</div>
+      <label class="chk"><input type="checkbox" id="show-truth"> Show simulator truth (debug only)</label>
+      <a href="/vision-map" download="remembered-map.json">Download remembered map</a>
+      <div class="sub">Camera + ideal odometry; synthetic calibration. Not visual SLAM.</div>
     </div>
     <div class="card">
       <div class="card-title">View Controls</div>
@@ -376,6 +380,7 @@ setInterval(async () => {
     document.getElementById('vision-frame').src='/vision.jpg?t='+Date.now();
     const placed=vision.results.map(r=>`${r.color} → ID${r.tag_id}: inside square, ${r.facing_error_deg.toFixed(1)}°`).join(' | ');
     document.getElementById('vision-status').textContent=`Seed ${vision.seed} | seen IDs: ${vision.seen_ids.join(', ') || 'none'} | ${vision.status}${placed?' | '+placed:''}`;
+    document.getElementById('map-status').textContent=`Remembered: ${vision.remembered}/16 | Source stock: red ${vision.stock.red}, green ${vision.stock.green}, blue ${vision.stock.blue} | Camera frames: ${vision.frames}`;
   } catch(e) {}
 }, 400);
 
@@ -433,6 +438,9 @@ function fitCameraToTask(t) {
 }
 
 function updateArmUI() {
+  for(const id of ['btn-pick','btn-drop','btn-cycle']) {
+    document.getElementById(id).disabled=state.task?.task_id==='vision-delivery';
+  }
   const banner = document.getElementById("mode-banner");
   const arm = state.arm || { mode: "IDLE", items: {} };
   const mode = arm.mode || "IDLE";
@@ -461,8 +469,8 @@ function updateArmUI() {
         const st = arm.items[k] || "waiting";
         const cls = st === "delivered" ? "chk-delivered" : (st === "picked" ? "chk-picked" : "chk-waiting");
         const txt = st === "delivered" ? "DELIVERED ✓" : (st === "picked" ? "CARRYING" : "WAITING");
-        const destination = state.task?.task_id === 'vision-delivery' ? `PERSON ${idx+1} / ID ${idx}` : 'HOME';
-        return `<div class="chk-item"><span>#${idx + 1}: ${k.toUpperCase()} → ${destination}</span><span class="chk-badge ${cls}">${txt}</span></div>`;
+        const label = state.task?.task_id === 'vision-delivery' ? state.task.stages[idx].label : `${k.toUpperCase()} → HOME`;
+        return `<div class="chk-item"><span>#${idx + 1}: ${label}</span><span class="chk-badge ${cls}">${txt}</span></div>`;
       })
       .join("");
   } else {
@@ -799,14 +807,33 @@ function draw() {
   }
 
   if (vision && state.task?.task_id === 'vision-delivery') {
+    if(document.getElementById('show-truth').checked && vision.truth) {
+      ctx.save();ctx.globalAlpha=.25;ctx.strokeStyle='#cbd5e1';ctx.setLineDash([2,3]);
+      for(const c of vision.truth.cubes) {if(c.state==='carried')continue;const p=worldToScreen(c.x,c.y);ctx.strokeRect(p.sx-8,p.sy-8,16,16);}
+      for(const t of vision.truth.tags) {const p=worldToScreen(t.x,t.y);ctx.beginPath();ctx.arc(p.sx,p.sy,10,0,Math.PI*2);ctx.stroke();}
+      ctx.restore();
+    }
+    for(const color of ['red','green','blue']) {
+      const stock=vision.cubes.filter(c=>c.color===color && c.confirmed && c.state==='source');
+      if(!stock.length)continue;
+      const tl=worldToScreen(Math.min(...stock.map(c=>c.x))-4,Math.max(...stock.map(c=>c.y))+4);
+      const br=worldToScreen(Math.max(...stock.map(c=>c.x))+4,Math.min(...stock.map(c=>c.y))-4);
+      ctx.save();ctx.strokeStyle={red:'#ef4444',green:'#22c55e',blue:'#3b82f6'}[color];ctx.setLineDash([4,3]);
+      ctx.strokeRect(tl.sx,tl.sy,br.sx-tl.sx,br.sy-tl.sy);ctx.fillStyle=ctx.strokeStyle;ctx.font='bold 11px sans-serif';
+      ctx.fillText(`${color.toUpperCase()} SOURCE (${stock.length})`,tl.sx,tl.sy-6);ctx.restore();
+    }
     for (const tag of vision.tags) {
       ctx.save();
+      ctx.globalAlpha=tag.visible?1:.65;
       const z=tag.zone.map(p=>worldToScreen(p[0],p[1]));
       ctx.fillStyle='rgba(34,197,94,.16)';ctx.strokeStyle='#4ade80';ctx.lineWidth=2;
       ctx.beginPath();z.forEach((p,i)=>i?ctx.lineTo(p.sx,p.sy):ctx.moveTo(p.sx,p.sy));ctx.closePath();ctx.fill();ctx.stroke();
+      const center={sx:z.reduce((a,p)=>a+p.sx,0)/4,sy:z.reduce((a,p)=>a+p.sy,0)/4};
+      ctx.beginPath();ctx.arc(center.sx,center.sy,2.3*state.pxPerCm,0,2*Math.PI);ctx.stroke();
+      ctx.fillStyle='#bbf7d0';ctx.font='10px sans-serif';ctx.fillText(`Person ${tag.id+1}`,center.sx+6,center.sy-9);
       const p=worldToScreen(tag.x,tag.y),size=12*state.pxPerCm;
       if(tagImages[tag.id].complete && tagImages[tag.id].naturalWidth>0)ctx.drawImage(tagImages[tag.id],p.sx-size/2,p.sy-size/2,size,size);
-      ctx.fillStyle='#f1f5f9';ctx.font='bold 12px sans-serif';ctx.fillText(`Person ${tag.id+1} / ID ${tag.id}`,p.sx-size/2,p.sy-size/2-5);
+      ctx.fillStyle='#f1f5f9';ctx.font='bold 11px sans-serif';ctx.fillText(`Tag ${tag.id}`,p.sx-size/2,p.sy-size/2-5);
       ctx.restore();
     }
     for(const cube of vision.cubes) {
@@ -814,8 +841,9 @@ function draw() {
       const carried=cube.state==='carried';
       const p=worldToScreen(carried?state.x+20*Math.cos(angle):cube.x,carried?state.y+20*Math.sin(angle):cube.y);
       ctx.save();ctx.translate(p.sx,p.sy);ctx.rotate(-(carried?state.theta:cube.yaw)*Math.PI/180);
+      ctx.globalAlpha=cube.visible||carried?1:.5;
       ctx.fillStyle={red:'#ef4444',green:'#22c55e',blue:'#3b82f6'}[cube.color];
-      const size=4.5*state.pxPerCm;ctx.fillRect(-size/2,-size/2,size,size);ctx.strokeStyle='white';ctx.strokeRect(-size/2,-size/2,size,size);ctx.restore();
+      const size=4.5*state.pxPerCm;if(cube.confirmed)ctx.fillRect(-size/2,-size/2,size,size);ctx.strokeStyle='white';ctx.strokeRect(-size/2,-size/2,size,size);ctx.restore();
     }
     const a=state.theta*Math.PI/180,f={x:Math.cos(a),y:Math.sin(a)},tip={x:state.x+20*f.x,y:state.y+20*f.y};
     const p=worldToScreen(state.x,state.y),g=worldToScreen(tip.x,tip.y);
@@ -1963,13 +1991,18 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/vision.jpg") and VISION_MISSION is not None:
-            VISION_MISSION.observe()
+            VISION_MISSION.observe(update_map=False)
             body = VISION_MISSION.jpeg
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers(); self.wfile.write(body)
+        elif self.path == "/vision-map" and VISION_MISSION is not None:
+            body = json.dumps(VISION_MISSION.memory.snapshot(), indent=2).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Disposition", 'attachment; filename="remembered-map.json"')
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         elif self.path == "/vision-state" and VISION_MISSION is not None:
             body = json.dumps(VISION_MISSION.snapshot()).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json")
@@ -2112,6 +2145,9 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
                     LATEST_POSE["y"] = DEMO_OVERRIDE_POSE[1]
                     LATEST_POSE["theta"] = DEMO_OVERRIDE_POSE[2]
             elif cmd:
+                if TASK_DATA.get('task_id') == 'vision-delivery' and str(cmd).upper()[:1] in ('P','D','C'):
+                    self.send_error(409, 'Camera mode requires source inventory and visual alignment; use Run LTL Task')
+                    return
                 REACH_STOP_EVENT.set()
                 send_robot_cmd(str(cmd))
 
