@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EE149 · Live camera vision</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#edf2f8;background:#10171e}*{box-sizing:border-box}
+body{max-width:1160px;margin:0 auto;padding:26px}h1{font-size:28px;margin:4px 0 8px}
+p{color:#afc0cd;line-height:1.5}header{display:flex;justify-content:space-between;align-items:center;gap:20px}
+button,select{font:inherit;border:1px solid #476173;border-radius:8px;padding:11px 16px;background:#243544;color:#fff;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}.primary{background:#277c62;border-color:#439f82}.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:20px 0}
+.view{position:relative;display:grid;place-items:center;min-height:360px;background:#080d12;border:1px solid #344857;border-radius:12px;overflow:hidden}
+#result{display:block;width:100%;min-height:1px}#empty{padding:80px 24px;text-align:center}#result:not([src]){display:none}
+#guide{position:absolute;border:2px dashed white;box-shadow:0 0 0 1px #222;pointer-events:none;display:none}
+#guide span{position:absolute;bottom:100%;left:0;background:#15202ce0;white-space:nowrap;padding:4px 7px;font-size:12px}
+.panels{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}.panel{background:#1a2630;padding:18px;border-radius:12px}
+h2{font-size:18px;margin:0 0 12px}.teach{display:flex;flex-wrap:wrap;gap:10px}.teach button[data-color=red]{border-bottom:4px solid #ee6565}.teach button[data-color=green]{border-bottom:4px solid #66c990}.teach button[data-color=blue]{border-bottom:4px solid #69a9ef}
+#message{padding:12px 16px;background:#22313e;border-radius:8px;min-height:45px}#facts{font-family:ui-monospace,monospace;white-space:pre-wrap;line-height:1.8;font-size:14px}small{color:#b8c8d3}.badge{color:#a2dfc6;font-size:13px}
+video,#capture{display:none}@media(max-width:700px){.panels{grid-template-columns:1fr}header{display:block}body{padding:16px}}
+</style></head>
+<body>
+<header><div><div class="badge">CAMERA ONLY · NO MOTOR OR ARM COMMANDS</div><h1>EE149 live vision</h1>
+<p>Show an ArUco tag or a red, green, or blue brick to the laptop camera.</p></div><span id="state">Camera stopped</span></header>
+<div class="controls"><button id="start" class="primary">Start laptop camera</button><button id="stop" disabled>Stop camera</button>
+<label>Target <select id="want"><option>red</option><option>green</option><option>blue</option></select></label>
+<label><input type="checkbox" id="showguide" checked> Show teaching box</label></div>
+<div id="message" role="status">Click Start, then allow camera access. Microphone access is not requested.</div>
+<div class="view" style="margin-top:16px"><div id="empty">Your live annotated camera image will appear here.<br><small>Images are processed on this Mac.</small></div><img id="result" alt="Live camera with detected tag IDs and brick colors"><div id="guide"><span>Fill with one brick to teach its color</span></div></div>
+<div class="panels"><section class="panel"><h2>Teach the real bricks</h2><p>Strict RGB and visible-face edge checks are active. Yellow lines show the fitted face; numbered dots show its four corners. Optional: fill the entire center box with one brick’s colored face, then teach its color. Mixed background samples are rejected.</p>
+<div class="teach"><button data-color="red" disabled>Teach red</button><button data-color="green" disabled>Teach green</button><button data-color="blue" disabled>Teach blue</button></div><p id="profiles"></p></section>
+<section class="panel"><h2>Actual detector output</h2><div id="facts">Waiting for camera frames.</div><p>Tag IDs 0–3 identify Persons 1–4. Angles and corners are in the camera image, not robot coordinates. Cube orientation repeats every 90°. Camera calibration is required for pickup.</p></section></div>
+<p><small>All processing stays on this Mac. Frames are not recorded. Taught color samples are saved locally. Recognition still needs checking with your actual tags, bricks, and lighting. Only vivid candidates with a four-sided visible face and supported image edges are shown. Similar-colored rectangular objects can still pass; this is not an object-identity guarantee.</small></p>
+<video id="camera" autoplay playsinline muted></video><canvas id="capture"></canvas>
+<script>
+const $=id=>document.getElementById(id),video=$('camera'),canvas=$('capture'),ctx=canvas.getContext('2d');
+let stream=null,running=false,busy=false,teaching=false,timer=null,failures=0;
+function message(s){$('message').textContent=s}
+function profile(data){$('profiles').textContent=Object.entries(data.colors).map(([k,v])=>`${k}: ${v}`).join(' · ')}
+function controls(){ $('start').disabled=running;$('stop').disabled=!running;document.querySelectorAll('[data-color]').forEach(b=>b.disabled=!running||teaching)}
+function guide(){const im=$('result'),g=$('guide');if(!running||!$('showguide').checked){g.style.display='none';return}const size=Math.min(im.clientWidth,im.clientHeight)*.24;g.style.display='block';g.style.width=size+'px';g.style.height=size+'px';g.style.left=(im.clientWidth-size)/2+'px';g.style.top=(im.clientHeight-size)/2+'px'}
+async function frame(){if(!video.videoWidth)throw Error('Camera has not delivered an image yet.');canvas.width=640;canvas.height=Math.round(640*video.videoHeight/video.videoWidth);ctx.drawImage(video,0,0,canvas.width,canvas.height);return new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.88))}
+async function request(path){const blob=await frame();const response=await fetch(path,{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});const data=await response.json();if(!response.ok)throw Error(data.error);return data}
+async function tick(){if(!running)return;if(busy||teaching){timer=setTimeout(tick,100);return}busy=true;try{const data=await request('/detect?color='+encodeURIComponent($('want').value));if(!running)return;$('result').src='data:image/jpeg;base64,'+data.image;$('empty').style.display='none';const d=data.detections;$('facts').textContent=`Frames processed: ${data.frames}\nRecipient tags: ${d.figures.map(t=>t.name+' (ID '+t.id+')').join(', ')||'none'}\nOther tags: ${d.landmarks.map(t=>t.id).join(', ')||'none'}\nBrick candidates: ${d.bricks.map(b=>b.color+' @ '+b.u+', '+b.v+' | image edge '+b.angle_deg+'° | corners '+JSON.stringify(b.face_corners_px)).join('; ')||'none'}\nRequested target: ${d.target?d.target.color:'not visible'}`;profile(data);$('state').textContent='Camera live';failures=0;}catch(e){message(e.message);if(++failures>=5){stop();message('Live processing stopped after repeated errors: '+e.message)}}finally{busy=false;if(running)timer=setTimeout(tick,120)}}
+function stop(){running=false;clearTimeout(timer);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;$('state').textContent='Camera stopped';$('guide').style.display='none';controls()}
+$('start').onclick=async()=>{try{message('Requesting laptop camera access…');stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;await video.play();running=true;failures=0;controls();message('Camera live. Show a printed tag or brick; teach each real brick color for your lighting.');tick()}catch(e){stop();message('Camera access needed: '+e.message+' Allow camera access for this browser, then click Start again.')}};
+$('stop').onclick=()=>{stop();message('Camera stopped. You can restart it anytime.')};
+document.querySelectorAll('[data-color]').forEach(b=>b.onclick=async()=>{if(!running||teaching)return;teaching=true;controls();try{while(busy)await new Promise(r=>setTimeout(r,30));const data=await request('/teach?color='+b.dataset.color);profile(data);message(data.message)}catch(e){message(e.message)}finally{teaching=false;controls()}});
+$('showguide').onchange=guide;$('result').onload=guide;window.addEventListener('resize',guide);window.addEventListener('pagehide',stop);
+fetch('/status').then(r=>r.json()).then(profile).catch(e=>message('Local detector unavailable: '+e.message));
+</script></body></html>

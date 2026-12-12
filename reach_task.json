@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "name": "simple-reach",
+  "workspace": {
+    "regions": [
+      {
+        "name": "arena",
+        "A": [[-1.0, 0.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0]],
+        "b": [100.0, 100.0, 100.0, 100.0]
+      },
+      {
+        "name": "goal",
+        "A": [[-1.0, 0.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0]],
+        "b": [-20.0, -20.0, 50.0, 50.0]
+      }
+    ],
+    "adjacency": {
+      "arena": ["arena", "goal"],
+      "goal": ["arena", "goal"]
+    },
+    "obstacles": []
+  },
+  "robots": [
+    {
+      "name": "r1",
+      "dynamics": {
+        "A": [[1.0, 0.0], [0.0, 1.0]],
+        "B": [[1.0, 0.0], [0.0, 1.0]],
+        "position_indices": [0, 1],
+        "state_lower": [-100.0, -100.0],
+        "state_upper": [100.0, 100.0],
+        "input_lower": [-20.0, -20.0],
+        "input_upper": [20.0, 20.0]
+      },
+      "initial_state": [0.0, 0.0]
+    }
+  ],
+  "specification": {
+    "op": "eventually",
+    "args": [
+      {"op": "atom", "robot": "r1", "region": "goal"}
+    ]
+  },
+  "separation": 0.0
+}

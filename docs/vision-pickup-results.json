@@ -1,0 +1,238 @@
+{
+  "simulation_only": true,
+  "uses_existing_RobotSimulator": true,
+  "camera_pixels_used": true,
+  "completed": [
+    "medicine-alice",
+    "food-bob",
+    "water-eve",
+    "medicine-dana"
+  ],
+  "seed": 149,
+  "stations": [
+    {
+      "tag_id": 0,
+      "name": "alice",
+      "cell": [
+        3,
+        1
+      ],
+      "x": 4.493194882702874,
+      "y": 1.4517535998506756,
+      "yaw": -0.06454151129127124,
+      "tag_side_m": 0.15,
+      "tag_center_height_m": 0.09,
+      "zone_side_m": 0.1,
+      "zone_offset_m": 0.14
+    },
+    {
+      "tag_id": 1,
+      "name": "bob",
+      "cell": [
+        3,
+        0
+      ],
+      "x": 4.578819067736583,
+      "y": 0.03105411734035739,
+      "yaw": -0.2563601878623947,
+      "tag_side_m": 0.15,
+      "tag_center_height_m": 0.09,
+      "zone_side_m": 0.1,
+      "zone_offset_m": 0.14
+    },
+    {
+      "tag_id": 2,
+      "name": "eve",
+      "cell": [
+        4,
+        1
+      ],
+      "x": 6.056358995619908,
+      "y": 1.4426881912238738,
+      "yaw": 2.8436545187907365,
+      "tag_side_m": 0.15,
+      "tag_center_height_m": 0.09,
+      "zone_side_m": 0.1,
+      "zone_offset_m": 0.14
+    },
+    {
+      "tag_id": 3,
+      "name": "dana",
+      "cell": [
+        6,
+        4
+      ],
+      "x": 9.03828032392874,
+      "y": 5.937298565730202,
+      "yaw": -1.8026715806707243,
+      "tag_side_m": 0.15,
+      "tag_center_height_m": 0.09,
+      "zone_side_m": 0.1,
+      "zone_offset_m": 0.14
+    }
+  ],
+  "runs": [
+    {
+      "color": "red",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.05080953703487,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 7.72,
+        "center_error_mm": 2.960537172340316,
+        "face_error_deg": 0.3170164964464576,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    },
+    {
+      "color": "green",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.0508095370349,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 6.96,
+        "center_error_mm": 3.755808412039842,
+        "face_error_deg": 0.44929781638481775,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    },
+    {
+      "color": "blue",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.0508095370349,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 7.16,
+        "center_error_mm": 3.8644611072636317,
+        "face_error_deg": 1.0273429102223899,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    },
+    {
+      "color": "red",
+      "success": true,
+      "occlusion_test": false,
+      "vision_loss_seen": false,
+      "initial_error_mm": 213.05080953703487,
+      "initial_angle_deg": 18.0,
+      "closure": {
+        "time_s": 7.72,
+        "center_error_mm": 2.960537172340316,
+        "face_error_deg": 0.3170164964464576,
+        "base_stopped": true
+      },
+      "final_lift_mm": 80.0,
+      "assumptions": {
+        "cube_side_m": 0.045,
+        "camera_height_m": 0.28,
+        "camera_tilt_deg": 40,
+        "reach_m": 0.2,
+        "base_radius_m": 0.06,
+        "ideal_odometry": true,
+        "contact_physics": false
+      }
+    }
+  ],
+  "deliveries": [
+    {
+      "recipient": "alice",
+      "tag_id": 0,
+      "success": true,
+      "release": {
+        "time_s": 5.92,
+        "tag_id": 0,
+        "center_error_mm": 5.808010907829203,
+        "facing_error_deg": 0.8842595166339006,
+        "footprint_inside": true,
+        "base_stopped": true
+      },
+      "seen_ids": [
+        0
+      ]
+    },
+    {
+      "recipient": "bob",
+      "tag_id": 1,
+      "success": true,
+      "release": {
+        "time_s": 5.92,
+        "tag_id": 1,
+        "center_error_mm": 5.808010907826495,
+        "facing_error_deg": 0.8842595166307455,
+        "footprint_inside": true,
+        "base_stopped": true
+      },
+      "seen_ids": [
+        1
+      ]
+    },
+    {
+      "recipient": "eve",
+      "tag_id": 2,
+      "success": true,
+      "release": {
+        "time_s": 5.92,
+        "tag_id": 2,
+        "center_error_mm": 5.8080109078257625,
+        "facing_error_deg": 0.8842595166310508,
+        "footprint_inside": true,
+        "base_stopped": true
+      },
+      "seen_ids": [
+        2
+      ]
+    },
+    {
+      "recipient": "dana",
+      "tag_id": 3,
+      "success": true,
+      "release": {
+        "time_s": 5.92,
+        "tag_id": 3,
+        "center_error_mm": 5.80801090782226,
+        "facing_error_deg": 0.8842595166274886,
+        "footprint_inside": true,
+        "base_stopped": true
+      },
+      "seen_ids": [
+        3
+      ]
+    }
+  ]
+}
