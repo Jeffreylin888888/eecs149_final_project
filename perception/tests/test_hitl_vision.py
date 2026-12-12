@@ -66,6 +66,8 @@ class HITLVisionTests(unittest.TestCase):
             (-0.14, 0.14),
             (0.14, 0.14),
             (0, 0.28),
+            (-0.40, -0.40),
+            (0.40, -0.40),
         ]
         for seed in (23, 8, 310, 1001):
             self.mission = VisionMission(server, seed)
@@ -97,6 +99,22 @@ class HITLVisionTests(unittest.TestCase):
         self.assertEqual(
             len(self.mission.task()["regions"]), 2
         )  # no target pose priors
+
+    def test_person_four_is_confirmed_during_first_home_camera_sweep(self):
+        for seed in (149, 23, 8, 310, 1001):
+            with self.subTest(seed=seed):
+                self.mission = VisionMission(server, seed)
+                self.addCleanup(self.mission.temp.cleanup)
+                self.mission.memory.path = None
+                self.cover_camera_views([(0, 0)])
+                observed = self.mission.memory.get("tag", "3")
+                self.assertIsNotNone(observed)
+                actual = self.mission.scene.stations[3]
+                self.assertGreaterEqual(math.hypot(actual.x, actual.y), 0.42)
+                self.assertLessEqual(math.hypot(actual.x, actual.y), 0.46)
+                self.assertLess(
+                    math.hypot(observed.x - actual.x, observed.y - actual.y), 0.01
+                )
 
     def test_random_recipient_squares_fit_arena(self):
         for seed in (149, 23, 8, 310):

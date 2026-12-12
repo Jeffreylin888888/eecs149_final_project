@@ -32,12 +32,27 @@ class SceneFixture:
                 )
         self.initial = dict(self.cubes)
         self.states = {key: "source" for key in self.cubes}
+        # Reserve a nearby, home-facing Person 4 before sampling the others.
+        # Its randomized 42–46 cm range keeps the full marker in view during
+        # the first rotation at home; target coordinates remain renderer-only.
+        near_rng = np.random.default_rng([seed, 3])
+        bearing = float(near_rng.uniform(math.radians(-115), math.radians(-105)))
+        distance = float(near_rng.uniform(0.42, 0.46))
+        nearby = RecipientStation(
+            3,
+            "Person 4",
+            (0, 0),
+            distance * math.cos(bearing),
+            distance * math.sin(bearing),
+            bearing + math.pi + float(near_rng.uniform(-0.05, 0.05)),
+        )
         self.stations = []
-        for i in range(4):
+        for i in range(3):
             for _ in range(5000):
                 p = rng.uniform([-0.75, -0.75], [0.75, 0.05])
                 if np.linalg.norm(p) < 0.42 or any(
-                    np.linalg.norm(p - [s.x, s.y]) < 0.45 for s in self.stations
+                    np.linalg.norm(p - [s.x, s.y]) < 0.45
+                    for s in [*self.stations, nearby]
                 ):
                     continue
                 yaw = math.atan2(-p[1], -p[0]) + float(rng.uniform(-0.15, 0.15))
@@ -49,6 +64,7 @@ class SceneFixture:
                 break
             else:
                 raise RuntimeError("Cannot sample separated recipients")
+        self.stations.append(nearby)
         self.held = None
 
     def reset(self):

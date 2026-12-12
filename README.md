@@ -58,13 +58,17 @@ generates a fresh random recipient layout. Omit `--seed` for a random startup.
 
 There are **four cubes in each original source area**: 4 red, 4 green, 4 blue.
 Four upright DICT_4X4_50 tags (IDs 0–3) have randomized positions and headings.
+Person 4's tag (ID 3) is randomized within 42–46 cm of home, facing the start,
+so the camera can confirm it during the initial rotation. The other stations
+retain at least 45 cm separation from it and each other.
 Each permitted 100 mm drop square surrounds its labeled person-circle marker
 in front of the tag. The circles represent delivery points, not physical bodies.
 The demonstration requests red → Person 1, blue → Person 2, blue → Person 3,
 and green → Person 4, leaving 3 red, 2 blue and 3 green cubes at the sources.
 
 The robot starts with **an empty target map**. It surveys predetermined poses
-in the central aisle, capturing camera images while rotating and translating.
+in the central aisle and fallback side viewpoints, capturing camera images
+while rotating and translating.
 The RGB face-corner detector and ArUco decoder measure locations from pixels;
 known camera/target dimensions plus odometry express them in a common frame.
 Three consistent observations confirm each target. Estimates are fused, retained

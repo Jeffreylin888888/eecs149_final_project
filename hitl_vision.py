@@ -264,7 +264,7 @@ class VisionMission:
             raise RuntimeError("Stopped")
 
     def discover(self):
-        # Search poses depend only on the known empty central aisle/arena, never
+        # Search poses depend only on the known search lanes/arena, never
         # on hidden cube or tag coordinates. Observe while translating too.
         for target in (
             None,
@@ -276,6 +276,9 @@ class VisionMission:
             (-0.14, 0.14),
             (0.14, 0.14),
             (0, 0.28),
+            # Side views cover far tags if a known station blocks an earlier stop.
+            (-0.40, -0.40),
+            (0.40, -0.40),
         ):
             if target is not None:
                 if any(
