@@ -31,6 +31,9 @@ import threading
 import time
 import webbrowser
 
+import vision
+from vision import web as vision_web
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SPRITE = os.path.join(SCRIPT_DIR, "rslk_top_view.png")
 FALLBACK_SPRITE = os.path.join(os.path.dirname(SCRIPT_DIR), "datasheets", "Romi ChassisTopView.png")
@@ -330,6 +333,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <button id="btn-back">Back (B)</button>
         <button id="btn-right">Right (R)</button>
       </div>
+    </div>
+
+    <div class="card" id="cam-card" style="display:none">
+      <div class="card-title">Camera (<span id="cam-status">waiting for the Pi</span>)</div>
+      <img id="cam-img" alt="" style="width:100%;border-radius:6px;background:#000;display:none" />
+      <div class="log" id="cam-log">No camera frames yet.</div>
     </div>
 
     <div class="card">
@@ -986,6 +995,37 @@ function appendLog(raw) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+// Camera panel: frames and detections come from the vision service (docs/VISION.md).
+const camImg = document.getElementById("cam-img");
+async function pollVision() {
+  let data;
+  try {
+    const r = await fetch("/vision");
+    if (!r.ok) return;  // started with --no-vision
+    data = await r.json();
+  } catch (e) { return; }
+  document.getElementById("cam-card").style.display = "block";
+  const st = data.status || {};
+  document.getElementById("cam-status").textContent = st.connected
+    ? `${st.fps} fps, ${st.kbit_per_s} kbit/s` : "waiting for the Pi";
+  if (st.frames > 0 && camImg.style.display === "none") {
+    camImg.src = "/camera.mjpg";
+    camImg.style.display = "block";
+  }
+  const res = data.result;
+  const lines = [];
+  if (st.warning) lines.push(st.warning);
+  if (res) {
+    for (const name of Object.keys(res.detections)) {
+      const err = res.errors[name];
+      lines.push(`${name}: ${err ? "ERROR " + err : JSON.stringify(res.detections[name])}`);
+    }
+    lines.push(`processing ${res.process_ms} ms`);
+  }
+  if (lines.length) document.getElementById("cam-log").textContent = lines.join("\n");
+}
+setInterval(pollVision, 500);
+
 const evtSource = new EventSource("/events");
 evtSource.onopen = () => {
   dot.classList.add("live");
@@ -1099,6 +1139,7 @@ TASK_PATH = DEFAULT_TASK
 SATEX_BIN = DEFAULT_SATEX_BIN
 TASK_DATA = {}
 ROBOT_SERVER = None
+VISION = None  # vision.VisionService: camera frames from the Pi and their detections
 DEMO_MODE = False
 DEMO_LOCK = threading.Lock()
 POSE_LOCK = threading.Lock()
@@ -1901,6 +1942,8 @@ class HitlHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if VISION is not None and vision_web.handle(self, VISION):
+            return  # /camera.mjpg, /camera.jpg, /vision
         if self.path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
             self.send_response(200)
@@ -2387,7 +2430,7 @@ def demo_loop():
 
 
 def main():
-    global TASK_DATA, TASK_PATH, SATEX_BIN, ROBOT_SERVER, DEMO_MODE
+    global TASK_DATA, TASK_PATH, SATEX_BIN, ROBOT_SERVER, DEMO_MODE, VISION
     parser = argparse.ArgumentParser(description="TI-RSLK HITL LTL Cover Pick & Place Simulator")
     parser.add_argument("--tcp-host", default="127.0.0.1", help="TCP bind address; use 0.0.0.0 for a Raspberry Pi (default: 127.0.0.1)")
     parser.add_argument("--command-port", type=int, default=5000, help="Laptop-to-Pi command TCP port (default: 5000)")
@@ -2397,6 +2440,9 @@ def main():
     parser.add_argument("--port-http", type=int, default=8765, help="Local HTTP server port (default: 8765)")
     parser.add_argument("--demo", action="store_true", help="Run built-in simulation without hardware or TCP")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--camera-port", type=int, default=vision.DEFAULT_PORT, help=f"Pi-to-laptop camera TCP port (default: {vision.DEFAULT_PORT})")
+    parser.add_argument("--detectors", help="Comma-separated vision detectors to run (default: all in vision/detectors/)")
+    parser.add_argument("--no-vision", action="store_true", help="Do not start the camera server")
     args = parser.parse_args()
 
     TASK_PATH = args.task
@@ -2433,6 +2479,17 @@ def main():
             f"{args.tcp_host}:{ROBOT_SERVER.telemetry_port} (telemetry)"
         )
 
+    if not args.no_vision:
+        names = [n.strip() for n in args.detectors.split(",") if n.strip()] if args.detectors else None
+        try:
+            VISION = vision.VisionService(
+                args.tcp_host, args.camera_port, names,
+                on_status=lambda text: print(f"Vision: {text}", flush=True),
+            ).start()
+            print(f"Vision detectors: {', '.join(VISION.detector_names) or 'none'}")
+        except (OSError, ValueError) as exc:
+            print(f"Warning: vision disabled: {exc}")
+
     server = ThreadingHTTPServer(("127.0.0.1", args.port_http), HitlHandler)
     url = f"http://127.0.0.1:{args.port_http}"
     print(f"HITL Simulator running at {url} (Ctrl+C to quit)")
@@ -2450,6 +2507,8 @@ def main():
             pass  # The Pi client also stops the robot when TCP disconnects.
         if ROBOT_SERVER is not None:
             ROBOT_SERVER.close()
+        if VISION is not None:
+            VISION.close()
         server.server_close()
 
 

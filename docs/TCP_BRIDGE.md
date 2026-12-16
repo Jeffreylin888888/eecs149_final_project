@@ -14,6 +14,8 @@ The laptop is always the TCP listener. The Pi initiates two independent TCP clie
 - **Command connection:** the laptop sends one raw ASCII character (`F`, `B`, `L`, `R`, `S`, `Z`, `P`, `D`, `C`, `Q`, `M`, or `H`). No newline is added, matching `Lab16_Tach_UART`.
 - **Telemetry connection:** the Pi sends each UART line unchanged, including its newline. The laptop parses odometry and arm status from this stream.
 
+Camera frames use a third connection (port 5002) from a separate Pi program, `tools/rslk_camera_client.py`, so a camera fault cannot affect the stop behaviour described here. See [VISION.md](VISION.md).
+
 One command client and one telemetry client are active at a time. The command and telemetry loops reconnect independently. On initial command connection, command disconnection, and shutdown, the Pi writes `S` to the UART so previous motion is not resumed. This is a software safeguard, not a replacement for the robot's physical stop mechanisms.
 
 ## Same-system simulation
