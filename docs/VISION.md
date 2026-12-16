@@ -4,11 +4,20 @@ The Raspberry Pi 3B+ only captures and compresses pictures. Every vision feature
 tags, block edges, anything added later) runs on the laptop, in the `vision/` package.
 This mirrors the robot link in `docs/TCP_BRIDGE.md`: the laptop listens, the Pi connects.
 
-**Status, 2026-12-11.** Passes offline: 11 tests and a two-process run on one Windows
-laptop with a synthetic scene (15 frames/s, about 8 ms per frame including ArUco). Not
-run on a Raspberry Pi, not run with a real camera, not run over Wi-Fi. The Picamera2 code
-path has never executed. Nothing consumes the detections yet: the planner and the
-pick-and-place logic do not read them.
+**Status, 2026-12-11.**
+
+- Passes offline: 15 tests, and a two-process run on one Windows laptop with a synthetic
+  scene (15 frames/s, about 8 ms per frame including ArUco).
+- Runs from the Pi: `tools/camera_link_test.py` passed with the Raspberry Pi 3B+
+  **replaying a picture** over Wi-Fi through an SSH tunnel: 151 frames in 10 s
+  (15.0 frames/s, 8.6 kB per frame), decoded and ArUco-detected on the laptop.
+- **No picture from the real camera yet.** The Pi finds the HQ Camera (IMX477) and
+  Picamera2 configures it, but no image data arrives ("Camera frontend has timed out",
+  zero interrupts on the CSI receiver). See "Raspberry Pi setup" below. Frame rate,
+  bandwidth and delay with real pictures are therefore unmeasured.
+- The direct TCP path (`--laptop-ip`, no tunnel) has not been run from the Pi.
+- Nothing consumes the detections yet: the planner and the pick-and-place logic do not
+  read them.
 
 ## Data flow
 
@@ -45,7 +54,8 @@ disturb that, and the camera link cannot send anything toward the robot.
 | `vision/__init__.py` | laptop | `VisionService`: server + pipeline in one object. |
 | `vision/web.py` | laptop | `/camera.mjpg`, `/camera.jpg`, `/vision` for any HTTP handler. |
 | `vision/__main__.py` | laptop | `python -m vision`: run vision without the planner. |
-| `tests/test_vision_link.py` | laptop, CI | Transport tests (always) and detector tests (skipped without OpenCV). |
+| `tools/camera_link_test.py` | laptop | **Live test with the Pi**: starts the client over SSH, measures the stream, prints PASS or FAIL. |
+| `tests/test_vision_link.py` | laptop, CI | Transport and link-test logic (always) and detector tests (skipped without OpenCV). |
 
 `hitl_sim.py` starts a `VisionService` on `--camera-port` (default 5002) and shows a
 camera panel in its page. `--no-vision` turns that off; `--detectors a,b` picks a subset.
@@ -73,20 +83,79 @@ With the Raspberry Pi:
 python hitl_sim.py --tcp-host 0.0.0.0
 python -m vision --tcp-host 0.0.0.0
 
-# once: copy the client and install its dependencies on the Pi
-scp tools/rslk_camera_client.py pi@raspberrypi.local:/home/pi/
-ssh pi@raspberrypi.local 'sudo apt install -y python3-picamera2 python3-opencv'
+# once: copy the client and install its dependency on the Pi
+scp tools/rslk_camera_client.py USER@PI_ADDRESS:
+ssh USER@PI_ADDRESS 'sudo apt install -y --no-install-recommends python3-picamera2'
 
 # Pi, next to rslk_tcp_client.py (two separate processes)
-python3 /home/pi/rslk_camera_client.py --host LAPTOP_IP --verbose
+python3 rslk_camera_client.py --host LAPTOP_IP --verbose
 ```
+
+The Pi does not need OpenCV: frames are compressed with `simplejpeg`, which comes with
+`python3-picamera2` (OpenCV is used only if `simplejpeg` is missing).
 
 Allow TCP 5002 through the laptop firewall. The stream has no authentication or
 encryption; use a trusted network, as with ports 5000 and 5001.
 
+### Test the link with the Pi
+
+One command on the laptop, from the repository root:
+
+```sh
+python tools/camera_link_test.py --pi USER@PI_ADDRESS            # 10 s test, PASS or FAIL
+python tools/camera_link_test.py --pi USER@PI_ADDRESS --view     # then keep the live view open
+```
+
+It starts the receiver and the detectors here, sends the current
+`tools/rslk_camera_client.py` to the Pi's `python3` over SSH (nothing is copied or left
+running there), and reports frame rate, frame size, bandwidth, picture size, each
+detector's result and a saved snapshot. The exit code is 0 on PASS.
+
+- By default the frames return through an **SSH reverse tunnel**, so the test works on
+  networks where the Pi cannot open a connection to the laptop (campus Wi-Fi, a firewall).
+  The tunnel costs some frame rate. `--laptop-ip ADDRESS` makes the Pi connect straight
+  to the laptop, which is the path the demo uses.
+- `--source /path/on/pi/picture.jpg` replays a picture instead of the camera. It tests
+  the Pi, the network and the laptop side without a working camera.
+- "No Pi camera found" from the Pi means libcamera sees no sensor. Check the ribbon
+  cable (power off first) and reboot; `sudo vcgencmd get_camera` should say `detected=1`.
+- The delay figure compares the Pi's clock with the laptop's and is printed only when
+  they agree to within 2 s.
+- Without `--pi` the test only listens; start the client on the Pi yourself.
+
+### Raspberry Pi setup (as found on 2026-12-11)
+
+The team's Pi 3B+ runs Ubuntu 26.10 with Python 3.14, not Raspberry Pi OS. What it took,
+and what to check on a rebuilt card:
+
+- `sudo apt install -y --no-install-recommends python3-picamera2 libcamera-ipa`.
+  `libcamera-ipa` holds the sensor tuning files and is only a "recommended" package, so
+  it has to be named. With the desktop running the Pi has under 100 MB free and no swap,
+  and this install froze it; stop the desktop or add swap first.
+- Camera auto-detect did not find the HQ Camera. `/boot/firmware/config.txt` now has
+  `camera_auto_detect=0` and `dtoverlay=imx477` (original kept beside it as
+  `config.txt.before-imx477`). After that the kernel logs `Device found is imx477`.
+- The user must be in the `video` group to open the camera over SSH
+  (`sudo usermod -aG video USER`). A desktop login grants access only while it lasts.
+- The desktop and the camera share 128 MB of contiguous graphics memory (CMA) and the
+  desktop leaves only a few MB of it. The Pi now boots to a text console
+  (`systemctl set-default multi-user.target`); `sudo systemctl start lightdm` starts the
+  desktop by hand, `set-default graphical.target` restores the old behaviour.
+- The ribbon goes in the connector marked CAMERA (not DISPLAY), contacts toward the HDMI
+  port.
+- Open problem: the sensor answers on I2C but sends no image data, also with the desktop
+  stopped and a valid 2028 x 1520 mode. `grep unicam /proc/interrupts` stays at 0 and
+  the receiver driver's debug log shows it starting with 2 data lanes and then nothing.
+  Tried without effect: reseating the ribbon at both ends, unloading the old
+  `bcm2835_v4l2` module. Not yet tried: another ribbon, another camera, or Raspberry Pi
+  OS on a spare SD card (`rpicam-hello`), which would tell a hardware fault from a
+  problem in Ubuntu 26.10's camera driver (kernel 7.3.0-1004-raspi, libcamera 0.7.0).
+
 Client options: `--width 640 --height 480 --fps 15 --quality 80` (defaults),
 `--auto-exposure` (by default exposure and white balance are locked 1.5 s after start so
-colors do not drift), `--verbose` (frame rate, kB per frame and Mbit/s every 5 s).
+colors do not drift), `--verbose` (frame rate, kB per frame and Mbit/s every 5 s),
+`--give-up-after SECONDS` (exit when no laptop answers for that long; default is to
+retry forever).
 
 ## Add a feature
 
@@ -214,7 +283,8 @@ both together and bump the version.
 
 ## Not done
 
-- A run on the Pi with the HQ Camera. First thing to check there: `--verbose` frame rate.
+- A picture from the HQ Camera: blocked on the open problem in "Raspberry Pi setup".
+  When it works, run `tools/camera_link_test.py` and record the frame rate here.
 - Camera calibration and the mount measurements (height, pitch, forward offset), so
   pixels can become centimeters in the robot frame. `perception/perception.py` on `main`
   has `calibrate`, the floor projection and tag pose code to borrow.

@@ -11,9 +11,11 @@ Test the whole path on one computer, no Pi and no camera:
   python tools/rslk_camera_client.py --demo
 
 Other sources: `--source webcam`, `--source 1` (webcam number), `--source picture.jpg`,
-`--source folder/` (replayed in a loop). The Pi needs python3-picamera2 and
-python3-opencv; the webcam and demo sources need OpenCV; replaying .jpg files needs
-nothing.
+`--source folder/` (replayed in a loop). The Pi needs only python3-picamera2 (OpenCV
+is not needed there); the webcam and demo sources need OpenCV; replaying .jpg files
+needs nothing.
+
+Check the whole link from the laptop in one command: tools/camera_link_test.py.
 
 Wire format (must match vision/protocol.py): a 24-byte big-endian header
 `magic "RCAM", version, format, reserved, seq, t_capture, length`, then the JPEG.
@@ -62,41 +64,67 @@ class _EncodingSource:
         pass
 
 
-class PiCameraSource(_EncodingSource):
+def _pi_encoder(quality):
+    """encode(BGR array) -> JPEG bytes, without OpenCV when simplejpeg is there.
+
+    simplejpeg (libjpeg-turbo) is installed with picamera2, so the Pi does not need the
+    large python3-opencv package just to compress frames.
+    """
+    try:
+        import numpy
+        import simplejpeg
+    except ImportError:
+        return _EncodingSource(quality).encode
+
+    def encode(image):
+        return simplejpeg.encode_jpeg(numpy.ascontiguousarray(image), quality=int(quality),
+                                      colorspace="BGR", colorsubsampling="420")
+
+    return encode
+
+
+class PiCameraSource:
     """Raspberry Pi camera through Picamera2. Same setup as perception/perception.py on main."""
 
     def __init__(self, width, height, quality, lock_exposure=True):
-        super().__init__(quality)
+        os.environ.setdefault("LIBCAMERA_LOG_LEVELS", "*:WARN")  # no per-start INFO lines
         try:
             from picamera2 import Picamera2
         except ImportError as exc:
             raise RuntimeError("No picamera2: sudo apt install python3-picamera2") from exc
         if not Picamera2.global_camera_info():
-            raise RuntimeError("No Pi camera found. Check the ribbon cable and run: "
-                               "rpicam-hello --list-cameras")
-        self.picam = Picamera2()
+            raise RuntimeError(
+                "No Pi camera found: libcamera lists no sensor. Check the ribbon cable at "
+                "both ends (power off first) and the boot config (docs/VISION.md).")
+        self.encode = _pi_encoder(quality)
+        try:
+            self.picam = Picamera2()
+        except Exception as exc:  # device files not readable, or the camera is in use
+            raise RuntimeError(f"Cannot open the Pi camera ({exc}). Is this user in the "
+                               "`video` group, and is another program using it?") from exc
         main = {"size": (width, height), "format": "RGB888"}  # RGB888 is B,G,R byte order
-        config = None
-        try:  # binned full-sensor mode, so the picture is scaled instead of cropped
-            modes = self.picam.sensor_modes
-
-            def area(mode):
-                return mode["crop_limits"][2] * mode["crop_limits"][3]
-
-            biggest = max(area(mode) for mode in modes)
-            fits = [m for m in modes
-                    if area(m) == biggest and m["size"][0] >= width and m["size"][1] >= height]
-            if fits:
-                full = tuple(min(fits, key=lambda m: m["size"][0] * m["size"][1])["size"])
-                try:
-                    config = self.picam.create_video_configuration(
-                        main=main, sensor={"output_size": full})
-                except TypeError:  # older picamera2
-                    config = self.picam.create_video_configuration(main=main, raw={"size": full})
+        # Half the sensor resolution is the binned full-field mode (2028x1520 on the HQ
+        # Camera), so the picture is scaled instead of cropped. Do not read
+        # `sensor_modes` to find it: that allocates full-resolution buffers for every
+        # mode and ran the Pi 3 out of contiguous memory (2026-12-11). Two buffers keep
+        # memory use and delay low; only the newest frame is ever sent.
+        try:
+            full = self.picam.sensor_resolution
+            config = self.picam.create_video_configuration(
+                main=main, raw={"size": (full[0] // 2, full[1] // 2)}, buffer_count=2)
+            self.picam.configure(config)
         except Exception:
-            config = None
-        self.picam.configure(config or self.picam.create_video_configuration(main=main))
+            self.picam.configure(self.picam.create_video_configuration(main=main))
         self.picam.start()
+        try:  # a sensor that answers on I2C but sends no data would block forever below
+            self.picam.wait(self.picam.capture_array("main", wait=False), timeout=5.0)
+        except Exception as exc:  # no stop() here: it can block on a stalled camera
+            raise RuntimeError(
+                "The Pi camera was found but delivers no pictures "
+                f"({type(exc).__name__}). The sensor answers, the image data does not "
+                "arrive: reseat the ribbon at both ends (power off first) or try another "
+                "cable. Not enough free graphics memory (a running desktop) fails the "
+                "same way.") from exc
         time.sleep(1.5)  # let exposure and white balance settle
         if lock_exposure:  # fixed exposure and color balance: colors do not drift while driving
             metadata = self.picam.capture_metadata()
@@ -218,12 +246,14 @@ class CameraClient:
     the socket, so a slow link lowers the frame rate instead of adding delay.
     """
 
-    def __init__(self, host, port, source, fps=15.0, verbose=False):
+    def __init__(self, host, port, source, fps=15.0, verbose=False, give_up_after=0.0):
         self.host = host
         self.port = port
         self.source = source
         self.period = 1.0 / fps if fps > 0 else 0.0
         self.verbose = verbose
+        self.give_up_after = give_up_after  # seconds without a laptop; 0 = retry forever
+        self.gave_up = False
         self.frames_sent = 0
         self._stop = threading.Event()
         self._socket = None
@@ -239,10 +269,17 @@ class CameraClient:
         return self
 
     def run(self):
+        last_link = time.monotonic()
         while not self._stop.is_set():
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=2.0)
             except OSError:
+                if self.give_up_after and time.monotonic() - last_link > self.give_up_after:
+                    self._report(f"No laptop at {self.host}:{self.port} for "
+                                 f"{self.give_up_after:g} s; stopping.")
+                    self.gave_up = True
+                    self._stop.set()
+                    break
                 self._stop.wait(0.5)  # laptop not listening yet; the camera stays idle
                 continue
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -262,6 +299,7 @@ class CameraClient:
                     sock.close()
                 except OSError:
                     pass
+            last_link = time.monotonic()
             self._stop.wait(0.5)
 
     def _stream(self, sock):
@@ -327,13 +365,18 @@ def main():
     parser.add_argument("--auto-exposure", action="store_true",
                         help="Pi camera: do not lock exposure and white balance")
     parser.add_argument("--verbose", action="store_true", help="print the frame rate every 5 s")
+    parser.add_argument("--give-up-after", type=float, default=0.0, metavar="SECONDS",
+                        help="exit after this long without a laptop connection "
+                             "(default: 0, retry forever)")
     args = parser.parse_args()
 
     try:
         source = open_source(args)
     except RuntimeError as exc:
-        parser.exit(1, f"{exc}\n")
-    client = CameraClient(args.host, args.camera_port, source, args.fps, args.verbose)
+        print(exc, flush=True)
+        os._exit(1)  # not sys.exit: a stalled camera thread would keep the process alive
+    client = CameraClient(args.host, args.camera_port, source, args.fps, args.verbose,
+                          args.give_up_after)
     signal.signal(signal.SIGTERM, lambda *_: client.request_stop())
     client.start()
     name = "demo scene" if args.demo else args.source
@@ -345,6 +388,8 @@ def main():
         pass
     finally:
         client.close()
+    if client.gave_up:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

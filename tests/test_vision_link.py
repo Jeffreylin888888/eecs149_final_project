@@ -18,6 +18,11 @@ SPEC = importlib.util.spec_from_file_location("rslk_camera_client", CLIENT_PATH)
 camera_client = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(camera_client)
 
+TEST_PATH = Path(__file__).parents[1] / "tools" / "camera_link_test.py"
+TEST_SPEC = importlib.util.spec_from_file_location("camera_link_test", TEST_PATH)
+camera_link_test = importlib.util.module_from_spec(TEST_SPEC)
+TEST_SPEC.loader.exec_module(camera_link_test)
+
 try:
     import cv2
     import numpy as np
@@ -120,6 +125,60 @@ class TransportTests(unittest.TestCase):
         bad.close()
         self.start_client()
         self.assertTrue(wait_for(lambda: self.server.stats()["frames"] >= 1), "server is dead")
+
+
+class JpegSource:
+    """Stands in for a camera: payloads with JPEG start and end markers."""
+
+    def read_jpeg(self):
+        return b"\xff\xd8 not a real picture \xff\xd9"
+
+    def close(self):
+        pass
+
+
+class LinkTestTests(unittest.TestCase):
+    """The logic of tools/camera_link_test.py, without a Pi."""
+
+    def setUp(self):
+        # config={} and no detectors: the frames here are not decodable pictures.
+        self.service = vision.VisionService("127.0.0.1", 0, [], config={}).start()
+        self.client = None
+
+    def tearDown(self):
+        if self.client is not None:
+            self.client.close()
+        self.service.close()
+
+    def test_a_running_stream_is_measured(self):
+        self.client = camera_client.CameraClient(
+            "127.0.0.1", self.service.port, JpegSource(), fps=50.0).start()
+        report = camera_link_test.measure(self.service, seconds=0.6, connect_timeout=4.0)
+        self.assertGreater(report["frames"], 5)
+        self.assertGreater(report["fps"], 10.0)
+        self.assertLess(abs(report["delay_ms"]), 1000.0)  # same clock on both ends
+        self.assertEqual(report["last_jpeg"][:2], b"\xff\xd8")
+        self.assertNotIn("a frame is not a complete JPEG", report["problems"])
+
+    def test_no_camera_is_a_failure(self):
+        report = camera_link_test.measure(self.service, seconds=0.2, connect_timeout=0.3)
+        self.assertEqual(report["frames"], 0)
+        self.assertEqual(report["problems"], ["no frame arrived"])
+
+    def test_truncated_frames_are_reported(self):
+        self.client = camera_client.CameraClient(
+            "127.0.0.1", self.service.port, FakeSource(), fps=50.0).start()
+        report = camera_link_test.measure(self.service, seconds=0.3, connect_timeout=4.0)
+        self.assertIn("a frame is not a complete JPEG", report["problems"])
+
+    def test_client_gives_up_when_there_is_no_laptop(self):
+        free = socket.socket()
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+        free.close()
+        self.client = camera_client.CameraClient(
+            "127.0.0.1", port, FakeSource(), give_up_after=0.2).start()
+        self.assertTrue(wait_for(lambda: self.client.gave_up, timeout=8.0), "still retrying")
 
 
 @unittest.skipUnless(HAVE_CV, "needs opencv-contrib-python and numpy")
