@@ -1,5 +1,7 @@
 # EECS149 MSP432 motor and robot-arm repository
 
+**[Relay offline lab](SIMULATION.md)** — Open `Start-Relay-Simulation.command` to scan four tags and test yellow, cyan or pink pickup with OpenCV and PID. No robot connection required.
+
 Standalone MSP432P401R / TI-RSLK MAX firmware, based on the Lab12_Motors and RobotArm examples linked from TI's `sekp166.pdf`. The Mac builds and offline tests pass. **Control firmware is flashed and verified; both wheels turned individually and stopped, physically confirmed by the user on 2026-11-06.** LED programming/blinking was previously confirmed. Arm operation remains uncalibrated and untested.
 
 Connecting USB does not automatically start the robot. Motors need the chassis battery supply. Arm operation needs a verified servo supply, wiring and measured pulse limits. The application starts disarmed and requires a fresh S1 press/release with a live host connection. S2, any bump, host timeout, and reset stop outputs.

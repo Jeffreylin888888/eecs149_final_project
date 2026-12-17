@@ -1,0 +1,36 @@
+{
+  "camera": "C270",
+  "size": [1280, 720],
+  "near": {
+    "center_px": 610.5, "width_px": 277.5, "floor_px": 373,
+    "placements": [
+      {"color":"yellow", "frames":[92743,92769], "center_px":597, "width_px":294, "floor_px":373},
+      {"color":"pink", "frames":[96947,96978], "center_px":610.5, "width_px":275, "floor_px":366},
+      {"color":"cyan", "frames":[98085,98116], "center_px":622, "width_px":277.5, "floor_px":376}
+    ]
+  },
+  "far": {
+    "color": "pink", "frames": [94559, 94584],
+    "center_px": 593.5, "width_px": 200, "floor_px": 212
+  },
+  "separation_cm": 3.1,
+  "approach": [
+    {"color":"pink", "frames":[107021,107053], "center_px":652, "width_px":162, "floor_px":118, "delta_cm":6.0},
+    {"color":"pink", "frames":[106218,106255], "center_px":647, "width_px":114, "floor_px":17, "delta_cm":12.0}
+  ],
+  "final_approach": {
+    "miss_width_px": 252, "second_width_px": 303,
+    "advance_cm": 1.5, "axis_slope": 0.27,
+    "frames": [161136, 161800],
+    "confirmed_lift": {
+      "color": "pink", "frame": 173752, "center_px": 610.25,
+      "width_px": 404.5, "commanded_correction_cm": 3.5
+    },
+    "deeper_cm": 1.0
+  },
+  "roll_deg": 2.5,
+  "edge_tolerance_deg": 4.5,
+  "depth_tolerance_cm": 0.30,
+  "width_tolerance": 0.09,
+  "lateral_tolerance_cm": 0.10
+}
